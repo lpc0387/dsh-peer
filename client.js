@@ -108,13 +108,27 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Room rows carry UTC ISO timestamps; show the reader's own clock. */
+    function clock(at) {
+      if (!at) return ''
+      const date = new Date(at)
+      if (Number.isNaN(date.getTime())) return ''
+      const pad = (value) => String(value).padStart(2, '0')
+      const today = new Date()
+      const sameDay = date.getFullYear() === today.getFullYear()
+        && date.getMonth() === today.getMonth()
+        && date.getDate() === today.getDate()
+      const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+      return sameDay ? time : `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${time}`
+    }
+
     /** One timeline entry. Mine on the right, others on the left, tag on the corner. */
     function Bubble(props) {
       const { row, mine, human } = props
       const from = row.from ?? {}
       const name = from.kind === 'human' ? `你 · ${from.human ?? human}` : (from.seat ?? '设备')
       const tag = KIND_LABEL[row.kind_of_message] ?? ''
-      const time = (row.at ?? '').slice(11, 16)
+      const time = clock(row.at)
       return h('div', { style: { display: 'flex', justifyContent: mine ? 'flex-end' : 'flex-start', marginBottom: 10 } },
         h('div', {
           style: {

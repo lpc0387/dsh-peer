@@ -555,7 +555,8 @@ function createLink(ctx, config) {
     // target picker never hide the machine you are typing from.
     const selfRow = {
       id: seatId,
-      name: `${self.name}`,
+      // Prefer the room's display name ("机房服务器") over the host's own name.
+      name: config.room?.name ?? self.name,
       host: '127.0.0.1',
       status: 'online',
       latencyMs: 0,
@@ -1535,9 +1536,49 @@ function createLink(ctx, config) {
     return true
   }
 
+  /** Append an approval row on the hub itself (no SSH: the hub is the writer). */
+  function appendApproval({ target, reason, text, thread }) {
+    return hubRoom.append({
+      from: { kind: 'device', seat: seatId },
+      to: [seatId, '@humans'],
+      kind_of_message: 'approval',
+      text: text ?? '',
+      thread,
+      approval: {
+        grantee: seatId,
+        target,
+        thread: thread ?? null,
+        reason: String(reason ?? '').slice(0, 500),
+        text: String(text ?? '').slice(0, 2000),
+        status: 'awaiting',
+      },
+    })
+  }
+
+  /** Block until the approval row leaves `awaiting` (or the caller aborts). */
+  async function waitForDecision(seq, readRows, signal) {
+    for (;;) {
+      if (signal?.aborted) return { status: 'cancelled' }
+      let rows = []
+      try { rows = await readRows() } catch { rows = [] }
+      const row = rows.find((item) => Number(item.seq) === Number(seq))
+      if (row?.approval && row.approval.status !== 'awaiting') {
+        return { status: row.approval.status === 'approved' ? 'allowed' : 'denied', seq, approval: row.approval }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+  }
+
   /** Blocking approval: post the request, then wait for the human's decision. */
   async function requestDelegate({ target, reason, text, thread }, signal) {
     if (!thread) thread = `th-${Date.now().toString(36)}`
+    // On the hub the approval row is written locally; a spoke pushes it upstream. The
+    // SSH path used to run here too, which made the hub answer "未配置 room.hubPeer".
+    if (isHub) {
+      const record = appendApproval({ target, reason, text, thread })
+      void stamp('room.stamp', `approval seq=${record.seq} ${seatId} → ${target}`)
+      return waitForDecision(record.seq, async () => hubRoom.read(0, 200, null), signal)
+    }
     await postToHub({
       kind: 'room-approval',
       from: { kind: 'device', seat: seatId },
@@ -1546,17 +1587,10 @@ function createLink(ctx, config) {
       text,
       thread,
     })
-    const deadline = Date.now() + 24 * 60 * 60 * 1000
-    for (;;) {
-      if (signal?.aborted) return { status: 'cancelled' }
+    return waitForDecision(0, async () => {
       const rows = await readRemoteRoom()
-      const row = rows.find((item) => item.kind_of_message === 'approval' && item.approval?.grantee === seatId && item.approval?.target === target && item.approval?.thread === thread)
-      if (row && row.approval?.status !== 'awaiting') {
-        return { status: row.approval.status === 'approved' ? 'allowed' : 'denied', seq: row.seq, approval: row.approval }
-      }
-      if (Date.now() > deadline) return { status: 'cancelled' }
-      await new Promise((resolve) => setTimeout(resolve, 2000))
-    }
+      return rows.filter((item) => item.kind_of_message === 'approval' && item.approval?.grantee === seatId && item.approval?.target === target && item.approval?.thread === thread)
+    }, signal).then((decision) => decision)
   }
 
   // ---------------------------------------------------------------- connect
