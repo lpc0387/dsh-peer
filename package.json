@@ -13,6 +13,7 @@
     "index.js",
     "client.js",
     "install.mjs",
+    "awareness.md",
     "cordis.patch.yml",
     "icon.svg",
     "README.md"

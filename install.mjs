@@ -13,6 +13,7 @@
 
 import { existsSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const PACKAGE_NAME = '@local/dsh-peer'
 
@@ -75,7 +76,25 @@ if (!/^-?\s*id:\s*dsh-peer\b/m.test(patch) && !patch.includes(`id: dsh-peer`)) {
   changes.push(`cordis.patch.yml: += dsh-peer row`)
 }
 
-// 3. Report, so the caller can show one line per change.
+// 3. Home-level instructions: a device that has the bundle should also *know* it
+//    has it, without anyone editing AGENTS.md by hand afterwards. The marker makes
+//    a second install a no-op.
+const agentsFile = path.join(home, 'AGENTS.md')
+const awarenessFile = path.join(path.dirname(fileURLToPath(import.meta.url)), 'awareness.md')
+const AWARENESS_MARKER = '## 多设备 DSH 联系插件 dsh-peer'
+if (existsSync(awarenessFile)) {
+  const agents = existsSync(agentsFile) ? readFileSync(agentsFile, 'utf8') : ''
+  if (!agents.includes(AWARENESS_MARKER)) {
+    if (existsSync(agentsFile)) {
+      writeFileSync(`${agentsFile}.bak-dsh-peer`, agents)
+      appendFileSync(agentsFile, agents.endsWith('\n') ? '\n' : '\n\n')
+    }
+    appendFileSync(agentsFile, readFileSync(awarenessFile, 'utf8'))
+    changes.push(`AGENTS.md: += dsh-peer 认知说明`)
+  }
+}
+
+// 4. Report, so the caller can show one line per change.
 if (changes.length === 0) {
   console.log(`plugin already registered in profile ${profile}`)
 } else {

@@ -780,7 +780,8 @@ function createLink(ctx, config) {
     } else {
       const install = await sshExec(peer, `node ${shellQuote(`${dest}/install.mjs`)} --home ${shellQuote(home)} --profile ${shellQuote(profile)}`, { timeoutMs: 60_000 })
       if (!install.ok) throw new Error(`自动登记失败：${install.stderr.split('\n').filter(Boolean).slice(-1)[0] ?? 'install.mjs 失败'}`)
-      note('登记到 profile', true, install.stdout.trim().split('\n').filter(Boolean).slice(-1)[0] ?? '已写入')
+      const changed = install.stdout.trim().split('\n').filter(Boolean)
+      note('登记到 profile', true, changed.length > 0 ? changed.join('；') : '已写入')
     }
 
     const units = info.units.filter((unit) => unit.endsWith('.service'))
