@@ -161,15 +161,55 @@ window.__ModuleLoader__.load({
       const { state, busy, act, error } = props
       const room = state?.room
       const peers = state?.peers ?? []
-      const [draft, setDraft] = useState('')
-      const [target, setTarget] = useState('@all')
-      const [readSeq, setReadSeq] = useState(() => Number(globalThis.localStorage?.getItem(READ_KEY) ?? 0))
-
       const messages = room?.messages ?? []
       const pending = room?.pending ?? []
       const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
       // A broadcast never wakes the sender's own seat, so the honest cost is one less.
       const wakeCount = Math.max(0, onlineCount - 1)
+
+      const [draft, setDraft] = useState('')
+      const [target, setTarget] = useState('@all')
+      const [readSeq, setReadSeq] = useState(() => Number(globalThis.localStorage?.getItem(READ_KEY) ?? 0))
+      // Mention picker: typing `@` opens the candidate list so a device is never
+      // addressed by mistyping its name.
+      const [mention, setMention] = useState(null)
+      const [mentionIndex, setMentionIndex] = useState(0)
+
+      const mentionCandidates = useMemo(() => {
+        if (!mention) return []
+        const query = mention.query.toLowerCase()
+        const options = peers.map((peer) => ({
+          id: peer.id,
+          token: peer.self ? (peer.name ?? peer.id) : (peer.name ?? peer.id),
+          label: peer.self ? `${peer.name}（本机）` : (peer.name ?? peer.id),
+        }))
+        options.push({ id: '@all', token: 'all', label: `@all（唤醒 ${wakeCount} 台 · 约 ${wakeCount} 回合）` })
+        return options.filter((option) => !query
+          || option.token.toLowerCase().includes(query)
+          || option.id.toLowerCase().includes(query)).slice(0, 6)
+      }, [mention, peers, wakeCount])
+
+      const onDraftChange = useCallback((event) => {
+        const value = event.target.value
+        setDraft(value)
+        const caret = event.target.selectionStart ?? value.length
+        const match = /(^|\s)@([^\s@]*)$/.exec(value.slice(0, caret))
+        if (match) {
+          setMention({ start: caret - match[2].length - 1, query: match[2] })
+          setMentionIndex(0)
+        } else {
+          setMention(null)
+        }
+      }, [])
+
+      const pickMention = useCallback((option) => {
+        if (!option || !mention) return
+        const before = draft.slice(0, mention.start)
+        const after = draft.slice(mention.start + 1 + mention.query.length)
+        setDraft(`${before}@${option.token} ${after}`)
+        setTarget(option.id)
+        setMention(null)
+      }, [draft, mention])
 
       // Approvals are room rows too: they belong at their seq position in the flow,
       // not pinned above it, so the whole transcript scrolls as one thing.
@@ -248,10 +288,30 @@ window.__ModuleLoader__.load({
         ),
         h('div', {
           style: {
+            position: 'relative',
             borderTop: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.16))',
             padding: '8px 12px 10px', display: 'flex', flexDirection: 'column', gap: 6,
           },
         },
+          mention && mentionCandidates.length > 0 && h('div', {
+            role: 'listbox', 'aria-label': '选择设备',
+            style: {
+              position: 'absolute', left: 12, right: 12, bottom: '100%', marginBottom: 6,
+              background: 'var(--dsw-surface-raised, #1c1f24)',
+              border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.28))',
+              borderRadius: 10, overflow: 'hidden', zIndex: 5,
+              boxShadow: '0 8px 22px rgba(0,0,0,0.38)',
+            },
+          }, mentionCandidates.map((option, index) => h('div', {
+            key: option.id,
+            role: 'option',
+            'aria-selected': index === mentionIndex,
+            onMouseDown: (event) => { event.preventDefault(); pickMention(option) },
+            style: {
+              padding: '6px 10px', fontSize: 12, cursor: 'pointer',
+              background: index === mentionIndex ? 'rgba(52,211,153,0.16)' : 'transparent',
+            },
+          }, option.label))),
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
             h('select', {
               value: target, onChange: (event) => setTarget(event.target.value),
@@ -263,9 +323,17 @@ window.__ModuleLoader__.load({
               },
             }, targetOptions.map((option) => h('option', { key: option.value, value: option.value }, option.text))),
             h('input', {
-              value: draft, onChange: (event) => setDraft(event.target.value),
-              onKeyDown: (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send() } },
-              placeholder: '说点什么…', 'aria-label': '房间消息',
+              value: draft, onChange: onDraftChange,
+              onKeyDown: (event) => {
+                if (mention && mentionCandidates.length > 0) {
+                  if (event.key === 'ArrowDown') { event.preventDefault(); setMentionIndex((index) => (index + 1) % mentionCandidates.length); return }
+                  if (event.key === 'ArrowUp') { event.preventDefault(); setMentionIndex((index) => (index - 1 + mentionCandidates.length) % mentionCandidates.length); return }
+                  if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); pickMention(mentionCandidates[mentionIndex]); return }
+                  if (event.key === 'Escape') { event.preventDefault(); setMention(null); return }
+                }
+                if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send() }
+              },
+              placeholder: '说点什么…（@ 选设备）', 'aria-label': '房间消息',
               style: {
                 flex: '1 1 auto', minWidth: 0, height: 26, padding: '0 9px', fontSize: 12, color: 'inherit',
                 background: 'rgba(128,128,128,0.12)',

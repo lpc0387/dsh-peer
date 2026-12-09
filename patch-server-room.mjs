@@ -19,12 +19,13 @@ for (let i = start + 1; i < lines.length; i += 1) {
 }
 const block = [
   '- id: dsh-peer',
-  "  name: '@local/dsh-peer'",
+  "  name: 'dsh-peer-link'",
   '  config:',
   '    role: hub',
   '    room:',
   '      enabled: true',
   '      seat: seat-hub',
+  '      name: 机房服务器',
   '      human: lpc',
   '',
 ].join('\n')

@@ -1087,6 +1087,14 @@ function createLink(ctx, config) {
   // HOME-based, like the rest of the mailbox, so both ends address the same file.
   const roomDir = path.join(mailboxDir, 'room')
   const hubRoom = isHub ? createRoom(roomDir, { seat: seatId, human: humanId }) : null
+  if (hubRoom) {
+    // Seed the directory so mentions can resolve: this seat plus anything configured.
+    hubRoom.upsertSeat({ seat: seatId, name: config.room?.name ?? self.name, tags: self.tags, online: true, lastSeen: new Date().toISOString() })
+    for (const seat of Array.isArray(config.room?.seats) ? config.room.seats : []) {
+      if (seat?.seat) hubRoom.upsertSeat({ ...seat, humans: [humanId] })
+    }
+  }
+  let saidHello = 0
   const cursorFile = path.join(mailboxDir, 'room-cursor.json')
   const roomCacheFile = path.join(mailboxDir, 'room-cache.jsonl')
   const roomCache = { seq: 0, messages: [], pending: [] }
@@ -1161,12 +1169,34 @@ function createLink(ctx, config) {
   /** Header the receiving agent sees, so it knows who spoke and at which seq. */
   function roomHeader(row) {
     const who = row.from?.kind === 'human' ? `${row.from.human ?? humanId} · @${row.from.seat ?? '?'}` : `${row.from?.seat ?? '设备'}`
-    return `[房间 seq ${row.seq} · ${who}]`
+    // A delegated/task row expects an answer: tell the agent how to make it come back.
+    const hint = row.kind_of_message === 'delegate' || row.kind_of_message === 'task'
+      ? `（完成或回复时用 peer_room post，kind=reply、ref=${row.seq}，这样请求方会被唤醒）`
+      : ''
+    return `[房间 seq ${row.seq} · ${who}]${hint}`
+  }
+
+  /**
+   * A reply that answers a request I made may wake me once — that is how a delegation
+   * result comes back. It is opt-in (`room.replyWakes`) because it is the one wake
+   * that is not initiated by a person.
+   */
+  function answersMyRequest(row, rows) {
+    if (row.kind_of_message !== 'reply' || !row.ref) return false
+    const request = rows.find((item) => Number(item.seq) === Number(row.ref))
+    if (!request) return false
+    return request.from?.seat === seatId && (request.to ?? []).includes(row.from?.seat)
   }
 
   /** Both sides mirror the room; the hub reads its own file, a spoke reads over SSH. */
   async function pullRoom() {
     if (!roomEnabled) return 0
+    // Announce this seat so the hub's directory can resolve `@名字` mentions.
+    if (!isHub && Date.now() - saidHello > 300_000) {
+      saidHello = Date.now()
+      void postToHub({ kind: 'room-hello', name: config.room?.name ?? self.name, tags: self.tags, online: true })
+        .catch(() => { saidHello = 0 })
+    }
     let rows
     if (isHub) {
       rows = hubRoom.read(0, 160, null).sort((left, right) => Number(left.seq) - Number(right.seq))
@@ -1233,6 +1263,7 @@ function createLink(ctx, config) {
       const wake = row.from?.kind === 'human'
         || row.kind_of_message === 'delegate'
         || row.kind_of_message === 'task'
+        || (config.room?.replyWakes === true && answersMyRequest(row, rows))
       if (!wake) continue
       if (row.kind_of_message === 'grant' || row.kind_of_message === 'refused' || row.kind_of_message === 'approval') continue
       const text = `${roomHeader(row)} ${row.text}`
@@ -1258,6 +1289,96 @@ function createLink(ctx, config) {
     roomCache.seq = Math.max(maxSeq, roomCache.seq)
     roomCache.pending = roomCache.messages.filter((row) => row.kind_of_message === 'approval' && row.approval?.status === 'awaiting')
     return delivered
+  }
+
+  /**
+   * Mentions in the text decide the recipients, in the order they were typed.
+   * `@all` expands to every online seat; a name matches a seat id or its display
+   * name; the local seat is addressable too.
+   */
+  function parseMentions(text, seats) {
+    const source = String(text ?? '')
+    // Match seat names by prefix after `@` rather than by splitting on whitespace:
+    // a display name like "工作机" contains a space and used to be cut to "本机".
+    const candidates = [
+      { token: 'all', id: '@all' },
+      ...seats.map((seat) => ({ token: seat.name, id: seat.seat })),
+      ...seats.map((seat) => ({ token: seat.seat, id: seat.seat })),
+    ]
+      .filter((candidate) => candidate.token)
+      .sort((left, right) => String(right.token).length - String(left.token).length)
+
+    const hits = []
+    let index = 0
+    while (index < source.length) {
+      const at = source.indexOf('@', index)
+      if (at < 0) break
+      const rest = source.slice(at + 1)
+      const best = candidates.find((candidate) => rest.toLowerCase().startsWith(String(candidate.token).toLowerCase()))
+      if (best) {
+        if (!hits.includes(best.id)) hits.push(best.id)
+        index = at + 1 + String(best.token).length
+      } else {
+        index = at + 1
+      }
+    }
+    return hits
+  }
+
+  /** Resolve the recipients of one message: explicit mentions win, else the picker. */
+  function resolveRecipients(entry) {
+    const seats = hubRoom ? hubRoom.seats() : []
+    const mentioned = parseMentions(entry.text, seats)
+    const picked = Array.isArray(entry.to) ? entry.to : entry.to ? [entry.to] : []
+    const ordered = []
+    for (const id of [...mentioned, ...picked]) {
+      const target = id === '@all' ? '@all' : id
+      if (!ordered.includes(target)) ordered.push(target)
+    }
+    if (ordered.includes('@all')) {
+      const online = seats.filter((seat) => seat.seat !== seatId && seat.online !== false).map((seat) => seat.seat)
+      return online.length > 0 ? online : [seatId]
+    }
+    return ordered.length > 0 ? ordered : ['@all']
+  }
+
+  const dispatchFile = path.join(mailboxDir, 'room-dispatch.json')
+
+  function readDispatch() {
+    try { return JSON.parse(readFileSync(dispatchFile, 'utf8')) } catch { return null }
+  }
+
+  async function writeDispatch(queue) {
+    await mkdir(mailboxDir, { recursive: true })
+    await writeFile(dispatchFile, JSON.stringify(queue), 'utf8')
+  }
+
+  /**
+   * Append the next recipient's row for a queued message: `@a @b` must reach them one
+   * after another, so the next row waits for the current seat to answer or a timeout.
+   */
+  async function advanceDispatch() {
+    const queue = readDispatch()
+    if (!queue) return
+    const answered = hubRoom.read(queue.baseSeq ?? 0, 200, null)
+      .some((row) => row.from?.seat === queue.current && Number(row.seq) > (queue.baseSeq ?? 0))
+    if (!answered && Date.now() < Number(queue.deadline ?? 0)) return
+    const next = queue.remaining?.[0]
+    if (!next) { await rm(dispatchFile, { force: true }); return }
+    const record = hubRoom.append({
+      from: queue.from,
+      to: [next],
+      kind_of_message: queue.kind_of_message ?? 'chat',
+      text: queue.text,
+      ...(queue.thread ? { thread: queue.thread } : {}),
+    })
+    await writeDispatch({
+      ...queue,
+      remaining: queue.remaining.slice(1),
+      current: next,
+      baseSeq: record.seq,
+      deadline: Date.now() + 120_000,
+    })
   }
 
   /** Hub side: append one room row, gating device-to-device delegation. */
@@ -1314,20 +1435,57 @@ function createLink(ctx, config) {
   }
 
   /** Hub side: drain one `room-*` envelope that a seat pushed into the inbox. */
+  /** Post a human message, expanding mentions and queueing multi-seat delivery. */
+  async function postHuman(entry) {
+    const recipients = resolveRecipients(entry)
+    const base = {
+      from: entry.from,
+      kind_of_message: entry.kind_of_message ?? 'chat',
+      text: entry.text,
+      ...(entry.ref !== undefined ? { ref: entry.ref } : {}),
+      ...(entry.thread ? { thread: entry.thread } : {}),
+      ...(entry.hop !== undefined ? { hop: entry.hop } : {}),
+    }
+    if (recipients.length <= 1) return appendRoom({ ...base, to: recipients })
+    const record = appendRoom({ ...base, to: [recipients[0]] })
+    await writeDispatch({
+      from: entry.from,
+      text: entry.text,
+      kind_of_message: base.kind_of_message,
+      thread: base.thread ?? null,
+      remaining: recipients.slice(1),
+      current: recipients[0],
+      baseSeq: record.seq,
+      deadline: Date.now() + 120_000,
+    })
+    return record
+  }
+
   async function handleRoomEnvelope(message) {
     if (!isHub) return false
     if (!message || typeof message.kind !== 'string' || !message.kind.startsWith('room-')) return false
     try {
       if (message.kind === 'room-post') {
-        const record = appendRoom({
+        // Any message from a seat proves it is alive right now.
+        hubRoom.upsertSeat({ seat: message.from?.seat ?? message.seat, online: true, lastSeen: new Date().toISOString() })
+        const record = await postHuman({
           from: message.from,
           to: message.to,
           kind_of_message: message.kind_of_message ?? 'chat',
           text: message.text,
           thread: message.thread,
           hop: message.hop,
+          ref: message.ref,
         })
         void stamp('room.stamp', `post seq=${record.seq} from=${message.from?.seat ?? '?'}`)
+      } else if (message.kind === 'room-hello') {
+        hubRoom.upsertSeat({
+          seat: message.seat,
+          name: message.name ?? message.seat,
+          tags: Array.isArray(message.tags) ? message.tags : [],
+          online: message.online !== false,
+          lastSeen: new Date().toISOString(),
+        })
       } else if (message.kind === 'room-approval') {
         const record = hubRoom.append({
           from: message.from,
@@ -1788,6 +1946,11 @@ function createLink(ctx, config) {
     try { await probeAll() } catch (error) {
       ctx.logger?.warn?.(`dsh-peer: 探测失败：${error instanceof Error ? error.message : String(error)}`)
     }
+    if (isHub) {
+      try { await advanceDispatch() } catch (error) {
+        ctx.logger?.warn?.(`dsh-peer: 顺序投递失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
   }
 
   return {
@@ -1944,7 +2107,7 @@ export function apply(ctx, rawConfig) {
           case 'room-say': {
             const to = Array.isArray(payload.to) ? payload.to : [String(payload.to ?? '@all')]
             if (isHub) {
-              const record = appendRoom({
+              const record = await postHuman({
                 from: { kind: 'human', human: humanId, seat: seatId },
                 to,
                 kind_of_message: payload.kind_of_message ?? 'chat',
@@ -2228,6 +2391,8 @@ export function apply(ctx, rawConfig) {
         text: { type: 'string', description: 'Message text for post.' },
         to: { type: 'string', description: 'Target seat id or @all (default @all).' },
         since: { type: 'number', description: 'read: only messages after this seq.' },
+        kind: { type: 'string', enum: ['chat', 'reply', 'task'], description: 'post: message kind (default chat).' },
+        ref: { type: 'number', description: 'post: the seq you are answering. Use it with kind=reply so the asking device is woken with your answer.' },
       },
     },
     async execute(args) {
@@ -2242,8 +2407,9 @@ export function apply(ctx, rawConfig) {
       const record = await link.postToRoom({
         from: { kind: 'device', seat: state.seat },
         to,
-        kind_of_message: 'chat',
+        kind_of_message: args?.kind ?? 'chat',
         text: args?.text,
+        ...(Number.isFinite(Number(args?.ref)) ? { ref: Number(args.ref) } : {}),
       })
       return record ? `已写入房间 seq ${record.seq}` : '已投递到 hub（下一轮取序号）'
     },
