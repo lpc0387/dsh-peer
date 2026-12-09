@@ -1588,6 +1588,48 @@ function createLink(ctx, config) {
     }
   }
 
+  /** Route-level room actions: the panel never reaches into this closure itself. */
+  async function sayRoom({ to, text, kind_of_message }) {
+    const targets = Array.isArray(to) ? to : [String(to ?? '@all')]
+    if (isHub) {
+      return postHuman({
+        from: { kind: 'human', human: humanId, seat: seatId },
+        to: targets,
+        kind_of_message: kind_of_message ?? 'chat',
+        text,
+      })
+    }
+    await postToHub({
+      kind: 'room-post',
+      from: { kind: 'human', human: humanId, seat: seatId },
+      to: targets,
+      kind_of_message: kind_of_message ?? 'chat',
+      text,
+    })
+    return { queued: true }
+  }
+
+  async function readRoom(since = 0) {
+    if (isHub) return hubRoom.read(Number(since) || 0, 80, null)
+    const rows = await readRemoteRoom()
+    return rows.filter((row) => Number(row.seq) > (Number(since) || 0))
+  }
+
+  async function decideRoom({ seq, decision, scope, maxUses }) {
+    if (isHub) return decideApprovalOnHub({ seq, decision, scope, maxUses })
+    await postToHub({ kind: 'room-decide', seq, decision, scope, maxUses })
+    return { queued: true }
+  }
+
+  async function revokeRoom({ grantId }) {
+    if (isHub) {
+      hubRoom.revokeGrant(grantId, `human:${humanId}`)
+      return { revoked: true }
+    }
+    await postToHub({ kind: 'room-revoke', grantId })
+    return { queued: true }
+  }
+
   /** Blocking approval: post the request, then wait for the human's decision. */
   async function requestDelegate({ target, reason, text, thread }, signal) {
     if (!thread) thread = `th-${Date.now().toString(36)}`
@@ -2054,6 +2096,13 @@ function createLink(ctx, config) {
     pullRoom,
     roomSnapshot,
     injectLocal,
+    sayRoom,
+    readRoom,
+    decideRoom,
+    revokeRoom,
+    // Route handlers live in `apply`, outside createLink's scope: expose the stamper so
+    // a diagnostic write cannot throw a ReferenceError from there.
+    stamp,
     recentSessions,
     drainInbox,
     start() {
@@ -2093,6 +2142,8 @@ export function apply(ctx, rawConfig) {
     if (connection === undefined || typeof connection.requestRejection !== 'function') return false
     const rejection = connection.requestRejection(req)
     if (rejection === undefined) return false
+    // A fenced request used to vanish without trace, which read like a dead button.
+    void link.stamp('rejected.stamp', `${req.method} ${req.url} -> ${rejection}`)
     res.statusCode = rejection
     res.end()
     return true
@@ -2181,61 +2232,30 @@ export function apply(ctx, rawConfig) {
             break
           case 'room-say': {
             const to = Array.isArray(payload.to) ? payload.to : [String(payload.to ?? '@all')]
-            if (isHub) {
-              const record = await postHuman({
-                from: { kind: 'human', human: humanId, seat: seatId },
-                to,
-                kind_of_message: payload.kind_of_message ?? 'chat',
-                text: payload.text,
-              })
-              sendJson(res, 200, { ok: true, seq: record.seq })
-            } else {
-              await postToHub({
-                kind: 'room-post',
-                from: { kind: 'human', human: humanId, seat: seatId },
-                to,
-                kind_of_message: payload.kind_of_message ?? 'chat',
-                text: payload.text,
-              })
-              sendJson(res, 200, { ok: true, queued: true })
-            }
+            const result = await link.sayRoom({ to, text: payload.text, kind_of_message: payload.kind_of_message })
+            sendJson(res, 200, { ok: true, ...(result && typeof result === 'object' ? result : {}) })
             return
           }
           case 'room-read': {
-            if (isHub) {
-              sendJson(res, 200, { ok: true, messages: hubRoom.read(Number(payload.since ?? 0), 80, null) })
-            } else {
-              const rows = await readRemoteRoom()
-              sendJson(res, 200, { ok: true, messages: rows.filter((row) => Number(row.seq) > Number(payload.since ?? 0)) })
-            }
+            const messages = await link.readRoom(payload.since ?? 0)
+            sendJson(res, 200, { ok: true, messages })
             return
           }
           case 'room-decide': {
             try {
-              if (isHub) {
-                const result = decideApprovalOnHub({ seq: payload.seq, decision: payload.decision })
-                void stamp('decide.stamp', `local seq=${payload.seq} ${payload.decision} -> ${result.status}`)
-                sendJson(res, 200, { ok: true, ...result })
-              } else {
-                await postToHub({ kind: 'room-decide', seq: payload.seq, decision: payload.decision, scope: payload.scope, maxUses: payload.maxUses })
-                void stamp('decide.stamp', `forwarded seq=${payload.seq} ${payload.decision}`)
-                sendJson(res, 200, { ok: true, queued: true })
-              }
+              const result = await link.decideRoom({ seq: payload.seq, decision: payload.decision, scope: payload.scope, maxUses: payload.maxUses })
+              void link.stamp('decide.stamp', `seq=${payload.seq} ${payload.decision} -> ${JSON.stringify(result).slice(0, 80)}`)
+              sendJson(res, 200, { ok: true, ...result })
             } catch (error) {
               const failure = error instanceof Error ? error.message : String(error)
-              void stamp('decide-error.stamp', `seq=${payload.seq} ${failure}`)
+              void link.stamp('decide-error.stamp', `seq=${payload.seq} ${failure}`)
               throw error
             }
             return
           }
           case 'room-revoke': {
-            if (isHub) {
-              hubRoom.revokeGrant(payload.grantId, `human:${humanId}`)
-              sendJson(res, 200, { ok: true })
-            } else {
-              await postToHub({ kind: 'room-revoke', grantId: payload.grantId })
-              sendJson(res, 200, { ok: true, queued: true })
-            }
+            const result = await link.revokeRoom({ grantId: payload.grantId })
+            sendJson(res, 200, { ok: true, ...result })
             return
           }
             sendJson(res, 400, { ok: false, error: { code: 'unknown-action', message: `未知动作 ${String(payload?.action)}` } })

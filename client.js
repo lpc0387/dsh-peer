@@ -149,8 +149,13 @@ window.__ModuleLoader__.load({
     }
 
     function PendingCard(props) {
-      const { row, busy, onDecide } = props
+      const { row, busy, deciding, failure, onDecide } = props
       const approval = row.approval ?? {}
+      const disabled = busy || Boolean(deciding)
+      const button = (label, decision, color, text) => h('button', {
+        type: 'button', disabled, onClick: () => onDecide(row.seq, decision),
+        style: { padding: '4px 10px', borderRadius: 7, border: 0, cursor: disabled ? 'default' : 'pointer', fontSize: 11.5, background: color, color: text, opacity: disabled ? 0.6 : 1 },
+      }, label)
       return h('div', {
         style: {
           padding: '9px 11px', marginBottom: 8, borderRadius: 10,
@@ -161,13 +166,12 @@ window.__ModuleLoader__.load({
           `◆ 待你批准：${approval.grantee ?? '?'} → ${approval.target ?? '?'}（#${row.seq}）`),
         h('div', { style: { fontSize: 11.5, opacity: 0.9, marginBottom: 6 } }, `理由：${approval.reason ?? '（未说明）'}`),
         h('div', { style: { display: 'flex', gap: 6 } },
-          h('button', { type: 'button', disabled: busy, onClick: () => onDecide(row.seq, 'allow-once'),
-            style: { padding: '4px 10px', borderRadius: 7, border: 0, cursor: 'pointer', fontSize: 11.5, background: '#7c8a3f', color: '#f2f6e6' } }, '批准一次'),
-          h('button', { type: 'button', disabled: busy, onClick: () => onDecide(row.seq, 'allow-thread'),
-            style: { padding: '4px 10px', borderRadius: 7, border: 0, cursor: 'pointer', fontSize: 11.5, background: '#4a5a34', color: '#e6efd8' } }, '批准本线程 3 次'),
-          h('button', { type: 'button', disabled: busy, onClick: () => onDecide(row.seq, 'deny'),
-            style: { padding: '4px 10px', borderRadius: 7, border: 0, cursor: 'pointer', fontSize: 11.5, background: '#5a3232', color: '#f6dede' } }, '拒绝'),
+          button('批准一次', 'allow-once', '#7c8a3f', '#f2f6e6'),
+          button('批准本线程 3 次', 'allow-thread', '#4a5a34', '#e6efd8'),
+          button('拒绝', 'deny', '#5a3232', '#f6dede'),
         ),
+        deciding && h('div', { style: { fontSize: 10.5, marginTop: 4, color: '#fbbf24' } }, '已提交，等待房间确认…'),
+        failure && h('div', { style: { fontSize: 10.5, marginTop: 4, color: '#f87171' } }, `提交失败：${failure}`),
       )
     }
 
@@ -272,7 +276,25 @@ window.__ModuleLoader__.load({
         await act({ action: 'room-say', to: target === '@all' ? ['@all'] : [target], text })
       }, [draft, target, act])
 
-      const decide = useCallback((seq, decision) => { void act({ action: 'room-decide', seq, decision }) }, [act])
+      // A decision is asynchronous on a spoke (it is forwarded to the hub), so the card
+      // says what happened instead of looking like a dead button.
+      const [deciding, setDeciding] = useState({})
+      const [decideFailure, setDecideFailure] = useState({})
+
+      const decide = useCallback(async (seq, decision) => {
+        setDeciding((prev) => ({ ...prev, [seq]: decision }))
+        setDecideFailure((prev) => ({ ...prev, [seq]: null }))
+        const body = await act({ action: 'room-decide', seq, decision })
+        if (!body?.ok) {
+          setDeciding((prev) => { const next = { ...prev }; delete next[seq]; return next })
+          setDecideFailure((prev) => ({ ...prev, [seq]: body?.error?.message ?? '未知错误' }))
+          return
+        }
+        // Keep the "submitted" hint until the row itself changes; the poll clears it.
+        setTimeout(() => {
+          setDeciding((prev) => { const next = { ...prev }; delete next[seq]; return next })
+        }, 6000)
+      }, [act])
 
       const targetOptions = useMemo(() => {
         const options = []
@@ -296,7 +318,14 @@ window.__ModuleLoader__.load({
             ? h('div', { style: { fontSize: 12, opacity: 0.65, paddingTop: 10 } }, room.hub ? '房间还没有消息。说一句试试，或 @某台设备。' : '还没有收到房间消息。')
             : null,
           timeline.map((row) => (row.kind_of_message === 'approval'
-            ? h(PendingCard, { key: `p-${row.seq}`, row, busy, onDecide: decide })
+            ? h(PendingCard, {
+              key: `p-${row.seq}`,
+              row,
+              busy,
+              deciding: deciding[row.seq],
+              failure: decideFailure[row.seq],
+              onDecide: decide,
+            })
             : h(Bubble, { key: row.seq, row, mine: row.from?.seat === room?.seat, human: room?.human }))),
           error && h('div', { style: { fontSize: 11, color: '#f87171', paddingTop: 6 } }, `状态读取失败：${error}`),
         ),
