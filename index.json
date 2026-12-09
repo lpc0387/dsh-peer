@@ -44,8 +44,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/lpc0387/dsh-peer",
-            "commit": "46464dfe166462ab88e07a05bb4213bac1de734a",
-            "path": "."
+            "commit": "46464dfe166462ab88e07a05bb4213bac1de734a"
           },
           "engines": { "dsh": ">=0.2.2-rc.1" }
         }
