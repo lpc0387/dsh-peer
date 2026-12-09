@@ -1303,13 +1303,16 @@ function createLink(ctx, config) {
     }
     // Durable local mirror: the session only records what woke it (each wake is a
     // model turn, so mirroring everything there would cost one turn per message).
-    // The cache file is what makes the room readable while the link is down.
-    if (cacheLines.length > 0) {
-      await mkdir(mailboxDir, { recursive: true })
-      await appendFile(roomCacheFile, `${cacheLines.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8')
-    }
+    // The cache file is what makes the room readable while the link is down. Rewrite it
+    // from a map rather than appending, so a row that changes (an approval decision)
+    // replaces its old version instead of being skipped as "already known".
+    const merged = new Map(roomCache.messages.map((row) => [Number(row.seq), row]))
+    for (const row of rows) if (hasRecipients(row)) merged.set(Number(row.seq), row)
+    const mergedRows = [...merged.values()].sort((left, right) => Number(left.seq) - Number(right.seq))
+    await mkdir(mailboxDir, { recursive: true })
+    await writeFile(roomCacheFile, mergedRows.map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8')
     if (maxSeq > cursor) await writeCursor(maxSeq)
-    roomCache.messages = [...roomCache.messages, ...cacheLines].slice(-200)
+    roomCache.messages = mergedRows.slice(-200)
     roomCache.seq = Math.max(maxSeq, roomCache.seq)
     roomCache.pending = roomCache.messages.filter((row) => row.kind_of_message === 'approval' && row.approval?.status === 'awaiting')
     return delivered
@@ -2208,11 +2211,20 @@ export function apply(ctx, rawConfig) {
             return
           }
           case 'room-decide': {
-            if (isHub) {
-              sendJson(res, 200, { ok: true, ...decideApprovalOnHub({ seq: payload.seq, decision: payload.decision }) })
-            } else {
-              await postToHub({ kind: 'room-decide', seq: payload.seq, decision: payload.decision, scope: payload.scope, maxUses: payload.maxUses })
-              sendJson(res, 200, { ok: true, queued: true })
+            try {
+              if (isHub) {
+                const result = decideApprovalOnHub({ seq: payload.seq, decision: payload.decision })
+                void stamp('decide.stamp', `local seq=${payload.seq} ${payload.decision} -> ${result.status}`)
+                sendJson(res, 200, { ok: true, ...result })
+              } else {
+                await postToHub({ kind: 'room-decide', seq: payload.seq, decision: payload.decision, scope: payload.scope, maxUses: payload.maxUses })
+                void stamp('decide.stamp', `forwarded seq=${payload.seq} ${payload.decision}`)
+                sendJson(res, 200, { ok: true, queued: true })
+              }
+            } catch (error) {
+              const failure = error instanceof Error ? error.message : String(error)
+              void stamp('decide-error.stamp', `seq=${payload.seq} ${failure}`)
+              throw error
             }
             return
           }
