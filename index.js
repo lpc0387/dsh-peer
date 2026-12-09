@@ -16,7 +16,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { appendFile, mkdir, readFile, readdir, stat as statFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, rm, stat as statFile, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -604,6 +604,91 @@ function createLink(ctx, config) {
   const outboxFile = path.join(mailboxDir, 'outbox.jsonl')
   const seenFile = path.join(mailboxDir, 'seen.json')
 
+  /** Live channel agents, kept referenced so nothing collects them. */
+  const channelHandles = new Map()
+  const channelSessionId = String(config.channel?.sessionId ?? 'session-peer-channel')
+
+  /** The Host's configured default route, when the service exposes one. */
+  function defaultRoute() {
+    try {
+      const service = ctx.get('agentDefaultModel') ?? ctx.get('agentDefaultModel')
+      if (!service) return undefined
+      // The live service answers `currentSelection()`; keep the older shapes as
+      // fallbacks so a different release still yields a route.
+      const value = typeof service.currentSelection === 'function'
+        ? service.currentSelection()
+        : (typeof service.current === 'function' ? service.current() : service.current)
+      const resolved = value && typeof value.then === 'function' ? undefined : value
+      if (resolved?.provider && resolved?.model) {
+        return {
+          provider: resolved.provider,
+          model: resolved.model,
+          ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}),
+        }
+      }
+    } catch {
+      // No default-model service, or it has not resolved yet.
+    }
+    return undefined
+  }
+
+  /**
+   * The dedicated channel session: resumed when it already exists on disk, created
+   * on first use. A stable id means the conversation with the other device is
+   * always the same session, not a new one per message.
+   */
+  /**
+   * A crashed or restarted Host can leave the channel's write lock behind, which
+   * makes resume fail with "already owned by an active write handle". The lock is
+   * ours to clear because this plugin is the only writer of its channel session.
+   */
+  async function clearStaleLock() {
+    const root = path.join(dshHome(), 'sessions')
+    let buckets = []
+    try { buckets = await readdir(root) } catch { return }
+    for (const bucket of buckets) {
+      const dir = path.join(root, bucket, channelSessionId)
+      try { await rm(path.join(dir, 'session.lock'), { force: true }) } catch { /* nothing to clear */ }
+    }
+  }
+
+  async function channelAgent() {
+    const registry = agentsService()
+    if (!registry) throw new Error('这台设备没有 agents 服务')
+    const cwd = String(config.channel?.cwd ?? process.cwd())
+    const route = defaultRoute()
+    const live = registry.get(channelSessionId)
+    // `get()` can answer a row without a live Agent; only a handle drives a turn.
+    if (live?.agent) return live
+    await clearStaleLock()
+    try {
+      // The resume option is `resumeSessionId`, not `sessionId`; passing the wrong
+      // key silently never finds the persisted session.
+      const resumed = await registry.resume({
+        resumeSessionId: channelSessionId,
+        ...(route ? { agentOptions: route } : {}),
+      })
+      if (resumed?.agent) {
+        channelHandles.set(channelSessionId, resumed)
+        void stamp('channel.stamp', `resumed ${channelSessionId} route=${route ? `${route.provider}/${route.model}` : 'default'}`)
+        return resumed
+      }
+      void stamp('resume.stamp', 'resume returned no usable agent')
+    } catch (error) {
+      void stamp('resume.stamp', error instanceof Error ? error.message : String(error))
+    }
+    // `meta.cwd` decides which workspace bucket the session lives in. Without it
+    // the store files the session under `_no-cwd`, which the page cannot open by
+    // workspace, so the reader answers `session/not-found`.
+    const options = { sessionId: channelSessionId, meta: { cwd } }
+    if (route) options.agentOptions = route
+    const created = await registry.create(options)
+    if (!created?.agent) throw new Error('创建渠道会话后没有拿到可用句柄')
+    channelHandles.set(channelSessionId, created)
+    void stamp('channel.stamp', `created ${channelSessionId} route=${route ? `${route.provider}/${route.model}` : 'default'}`)
+    return created
+  }
+
   function agentsService() {
     try { return ctx.get('agents') } catch { return undefined }
   }
@@ -639,26 +724,26 @@ function createLink(ctx, config) {
     return found.sort((left, right) => right.modified - left.modified).slice(0, limit)
   }
 
-  /** Put one message into a live session as a user turn. */
+  /**
+   * Put one message into a live session as a user turn.
+   *
+   * The source kind is what separates the two speakers structurally: a human
+   * typing in the composer is recorded with `kind: "user"`, while every message
+   * this plugin injects carries `kind: "peer"` plus the sending device. A reader
+   * (or another plugin) therefore never has to guess from the text whether the
+   * person interrupted or the link spoke.
+   */
   async function injectLocal({ sessionId, text, from }) {
     const registry = agentsService()
     if (!registry) throw new Error('这台设备没有 agents 服务')
-    let handle = sessionId ? registry.get(sessionId) : undefined
-    if (!handle) {
-      // No explicit target: take the most recent session that is actually live.
-      for (const candidate of await recentSessions(12)) {
-        handle = registry.get(candidate.sessionId)
-        if (handle) break
-      }
-    }
-    if (!handle) throw new Error('没有正在运行的会话可以接收消息')
-    const content = [{ type: 'text', text: from ? `${text}` : text }]
-    try {
-      await handle.agent.followup({ content, source: { kind: 'peer' } })
-    } catch {
-      await handle.agent.followup({ content, source: { kind: 'user' } })
-    }
-    return { sessionId: sessionId ?? null, delivered: true }
+    // The channel owns its own session by default: it is created (or resumed) on
+    // demand, so a peer message never depends on someone opening a conversation.
+    let handle = sessionId ? (registry.get(sessionId) ?? undefined) : undefined
+    if (!handle) handle = await channelAgent()
+    const content = [{ type: 'text', text }]
+    const source = { kind: 'peer', device: from ?? self.name, channel: 'dsh-peer' }
+    await handle.agent.followup({ content, source })
+    return { sessionId: channelSessionId, delivered: true }
   }
 
   /** Drain whatever SSH (or a peer) appended to this Host's inbox. */
@@ -679,7 +764,9 @@ function createLink(ctx, config) {
       } catch (error) {
         // Put it back so nothing is lost when no session is live yet.
         await appendFile(inboxFile, `${line}\n`, 'utf8')
-        ctx.logger?.warn?.(`dsh-peer: 注入失败：${error instanceof Error ? error.message : String(error)}`)
+        const message = error instanceof Error ? error.message : String(error)
+        void stamp('inject-error.stamp', message)
+        ctx.logger?.warn?.(`dsh-peer: 注入失败：${message}`)
         break
       }
     }
@@ -719,7 +806,7 @@ function createLink(ctx, config) {
       try { message = JSON.parse(line) } catch { continue }
       if (!message?.id || seen.has(message.id)) continue
       try {
-        await injectLocal({ text: `[${peer.name}] ${message.text}`, sessionId: message.sessionId })
+        await injectLocal({ text: `[远端 DSH · ${peer.name}] ${message.text}`, sessionId: message.sessionId, from: peer.name })
         seen.add(message.id)
         delivered += 1
       } catch {

@@ -1,9 +1,21 @@
 {
   "name": "@local/dsh-peer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Two-machine DSH peer link: a floating breathing orb for link status, ownership routing for where a task belongs, a shared task ledger, and SSH task delegation.",
+  "description": "Two-machine DSH peer link: a floating breathing orb for link status, ownership routing for where a task belongs, a dedicated cross-device chat channel, a shared task ledger, and SSH delegation.",
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lpc0387/dsh-peer.git"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "multi-device",
+    "agent-collaboration",
+    "ssh"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -16,7 +28,8 @@
     "awareness.md",
     "cordis.patch.yml",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
