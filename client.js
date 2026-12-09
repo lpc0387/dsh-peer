@@ -59,9 +59,15 @@ window.__ModuleLoader__.load({
     function deviceList(state) {
       const peers = state?.peers ?? []
       const seats = state?.room?.seats ?? []
-      const known = new Set(peers.map((peer) => peer.id))
+      // A dialled device and a room seat are often the same machine; dedupe by id AND
+      // by display name, otherwise the roster shows it twice.
+      const known = new Set()
+      for (const peer of peers) {
+        known.add(peer.id)
+        known.add(peer.name)
+      }
       const extra = seats
-        .filter((seat) => seat?.seat && !known.has(seat.seat) && seat.seat !== state?.room?.seat)
+        .filter((seat) => seat?.seat && !known.has(seat.seat) && !known.has(seat.name) && seat.seat !== state?.room?.seat)
         .map((seat) => ({
           id: seat.seat,
           name: seat.name ?? seat.seat,
@@ -156,7 +162,7 @@ window.__ModuleLoader__.load({
 
     /** One timeline entry. Mine on the right, others on the left, tag on the corner. */
     function Bubble(props) {
-      const { row, mine, human } = props
+      const { row, mine, human, spread } = props
       const from = row.from ?? {}
       const name = from.kind === 'human' ? `你 · ${from.human ?? human}` : (from.seat ?? '设备')
       const tag = KIND_LABEL[row.kind_of_message] ?? ''
@@ -174,10 +180,20 @@ window.__ModuleLoader__.load({
             h('span', { style: { flex: '1 1 auto' } }),
             tag && h('span', { style: { fontSize: 9.5, opacity: 0.7, border: '1px solid currentColor', borderRadius: 5, padding: '0 4px' } }, tag),
             h('span', { style: { fontSize: 9.5, opacity: 0.55, whiteSpace: 'nowrap' } }, `#${row.seq}${time ? ` · ${time}` : ''}`),
+            spread && h('span', { style: { fontSize: 9.5, opacity: 0.5, whiteSpace: 'nowrap' } }, `· 顺序发 ${spread}`),
           ),
           h('div', { style: { fontSize: 12.5, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, row.text ?? ''),
         ),
       )
+    }
+
+    /** A follow-up delivery of the same message to the next seat (ordered dispatch). */
+    function DispatchNote(props) {
+      const { row } = props
+      const target = (row.to ?? []).join(', ')
+      return h('div', {
+        style: { display: 'flex', justifyContent: 'flex-end', margin: '-4px 0 8px', fontSize: 10.5, opacity: 0.55 },
+      }, `↳ 第 ${row.part}/${row.parts} 台：${target}`)
     }
 
     function PendingCard(props) {
@@ -354,16 +370,28 @@ window.__ModuleLoader__.load({
           timeline.length === 0 && room
             ? h('div', { style: { fontSize: 12, opacity: 0.65, paddingTop: 10 } }, room.hub ? '房间还没有消息。说一句试试，或 @某台设备。' : '还没有收到房间消息。')
             : null,
-          timeline.map((row) => (row.kind_of_message === 'approval'
-            ? h(PendingCard, {
-              key: `p-${row.seq}`,
+          timeline.map((row) => {
+            if (row.kind_of_message === 'approval') {
+              return h(PendingCard, {
+                key: `p-${row.seq}`,
+                row,
+                busy,
+                deciding: deciding[row.seq],
+                failure: decideFailure[row.seq],
+                onDecide: decide,
+              })
+            }
+            // Ordered delivery writes one row per seat so the hub can gate them; the
+            // transcript shows the message once and a small note for the later seats.
+            if (Number(row.part) > 1) return h(DispatchNote, { key: `d-${row.seq}`, row })
+            return h(Bubble, {
+              key: row.seq,
               row,
-              busy,
-              deciding: deciding[row.seq],
-              failure: decideFailure[row.seq],
-              onDecide: decide,
+              mine: row.from?.seat === room?.seat,
+              human: room?.human,
+              spread: Number(row.parts) > 1 ? `${row.parts} 台` : null,
             })
-            : h(Bubble, { key: row.seq, row, mine: row.from?.seat === room?.seat, human: room?.human }))),
+          }),
           error && h('div', { style: { fontSize: 11, color: '#f87171', paddingTop: 6 } }, `状态读取失败：${error}`),
         ),
         h('div', {

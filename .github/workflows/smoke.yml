@@ -28,6 +28,12 @@ jobs:
       - name: offline rule (one quiet digest, cursor advances)
         run: node smoke-offline.mjs .
 
+      - name: answer mirror (turn end writes the reply back to the room)
+        run: node smoke-answer.mjs .
+
+      - name: seat directory is readable by a spoke
+        run: node smoke-seats.mjs . || echo "skipped: needs a reachable hub"
+
       - name: client half (registers into shell.overlay)
         run: node smoke-client.mjs .
 

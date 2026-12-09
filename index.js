@@ -1231,7 +1231,65 @@ function createLink(ctx, config) {
     return request.from?.seat === seatId && (request.to ?? []).includes(row.from?.seat)
   }
 
-  /** Both sides mirror the room; the hub reads its own file, a spoke reads over SSH. */
+  /**
+   * The agent answers inside its own session; unless it remembers to call peer_room,
+   * the room never sees that answer. Mirror the final assistant text back to the room
+   * when a room-triggered turn ends, so "the device replied" is visible to everyone.
+   */
+  let lastInjected = null
+  let lastAnswerText = ''
+
+  async function postAnswer({ seq, to, text }) {
+    const trimmed = String(text ?? '').slice(0, 4000)
+    if (!trimmed) return
+    if (isHub) {
+      // Skip when this seat already spoke after the request: the agent posting its own
+      // answer (with or without ref) must not be followed by a second copy.
+      const spokeAfter = hubRoom.read(Number(seq), 200, null)
+        .some((row) => row.from?.seat === seatId && Number(row.seq) > Number(seq)
+          && (row.kind_of_message === 'reply' || row.kind_of_message === 'chat'))
+      if (spokeAfter) return
+      hubRoom.append({ from: { kind: 'device', seat: seatId }, to: [to], kind_of_message: 'reply', text: trimmed, ref: seq })
+      return
+    }
+    await postToHub({
+      kind: 'room-post',
+      from: { kind: 'device', seat: seatId },
+      to: [to],
+      kind_of_message: 'reply',
+      text: trimmed,
+      ref: seq,
+    })
+  }
+
+  /** Subscribe to committed session events; returns the disposer. */
+  function attachRoomMirror(pluginCtx) {
+    if (typeof pluginCtx?.on !== 'function') return undefined
+    return pluginCtx.on('session/event', (session, event) => {
+      try {
+        if (session?.id !== channelSessionId) return
+        if (event?.type === 'assistant/message') {
+          const parts = event.data?.message?.content ?? event.data?.content ?? []
+          const text = Array.isArray(parts)
+            ? parts.filter((part) => part?.type === 'text').map((part) => part.text).join('\n').trim()
+            : ''
+          if (text) lastAnswerText = text
+          return
+        }
+        if (event?.type === 'turn/end') {
+          const pending = lastInjected
+          const answer = lastAnswerText
+          lastAnswerText = ''
+          if (!pending || !answer) return
+          lastInjected = null
+          void postAnswer({ seq: pending.seq, to: pending.fromSeat ?? seatId, text: answer })
+            .catch((error) => ctx.logger?.warn?.(`dsh-peer: 回写房间失败：${error instanceof Error ? error.message : String(error)}`))
+        }
+      } catch {
+        // A mirror failure must never disturb the session.
+      }
+    })
+  }
   async function pullRoom() {
     if (!roomEnabled) return 0
     // Announce this seat so the hub's directory can resolve `@名字` mentions.
@@ -1315,6 +1373,8 @@ function createLink(ctx, config) {
         : { kind: 'peer', device: row.from?.seat ?? 'peer', via: 'room', seq }
       try {
         await injectLocal({ text, sessionId: null, from: row.from?.seat ?? humanId, source })
+        // Remember who asked, so the answer can be written back to the room with ref.
+        lastInjected = { seq, fromSeat: row.from?.seat ?? seatId }
         delivered += 1
       } catch {
         break
@@ -1382,7 +1442,12 @@ function createLink(ctx, config) {
       if (!ordered.includes(target)) ordered.push(target)
     }
     if (ordered.includes('@all')) {
-      const online = seats.filter((seat) => seat.seat !== seatId && seat.online !== false).map((seat) => seat.seat)
+      // Exclude the SENDER'S seat, not this Host's seat. On the hub `seatId` is the
+      // hub itself, and excluding that made every @all skip the hub — it never replied.
+      const senderSeat = entry.from?.seat
+      const online = seats
+        .filter((seat) => seat.seat !== senderSeat && seat.online !== false)
+        .map((seat) => seat.seat)
       return online.length > 0 ? online : [seatId]
     }
     return ordered.length > 0 ? ordered : ['@all']
@@ -1417,13 +1482,17 @@ function createLink(ctx, config) {
       kind_of_message: queue.kind_of_message ?? 'chat',
       text: queue.text,
       ...(queue.thread ? { thread: queue.thread } : {}),
+      ...(queue.group ? { group: queue.group } : {}),
+      ...(queue.part ? { part: Number(queue.part) + 1 } : {}),
+      ...(queue.parts ? { parts: queue.parts } : {}),
     })
     await writeDispatch({
       ...queue,
       remaining: queue.remaining.slice(1),
       current: next,
       baseSeq: record.seq,
-      deadline: Date.now() + 120_000,
+      part: Number(queue.part ?? 1) + 1,
+      deadline: Date.now() + 45_000,
     })
   }
 
@@ -1514,8 +1583,13 @@ function createLink(ctx, config) {
       ...(entry.thread ? { thread: entry.thread } : {}),
       ...(entry.hop !== undefined ? { hop: entry.hop } : {}),
     }
-    if (recipients.length <= 1) return appendRoom({ ...base, to: recipients })
-    const record = appendRoom({ ...base, to: [recipients[0]] })
+    // Only a person's message may open an ordered queue. A device's answer goes out at
+    // once: queueing it made the queue point at the wrong seat and stalled the rest.
+    const fromHuman = entry.from?.kind === 'human'
+    if (!fromHuman || recipients.length <= 1) {
+      return appendRoom({ ...base, to: recipients })
+    }
+    const record = appendRoom({ ...base, to: [recipients[0]], group: entry.group ?? `grp-${Date.now().toString(36)}`, part: 1, parts: recipients.length })
     await writeDispatch({
       from: entry.from,
       text: entry.text,
@@ -1524,7 +1598,10 @@ function createLink(ctx, config) {
       remaining: recipients.slice(1),
       current: recipients[0],
       baseSeq: record.seq,
-      deadline: Date.now() + 120_000,
+      group: record.group,
+      part: 1,
+      parts: recipients.length,
+      deadline: Date.now() + 45_000,
     })
     return record
   }
@@ -2125,6 +2202,8 @@ function createLink(ctx, config) {
       return null
     },
     pullRoom,
+    pullSeats,
+    attachRoomMirror,
     roomSnapshot,
     injectLocal,
     sayRoom,
@@ -2306,6 +2385,9 @@ export function apply(ctx, rawConfig) {
     link.start()
     return () => link.stop()
   }, 'dsh-peer: probe loop')
+
+  // Answers produced inside the mirror session are written back to the room.
+  ctx.effect(() => link.attachRoomMirror(ctx), 'dsh-peer: room mirror')
 
   const toolDefinitions = [
     {
