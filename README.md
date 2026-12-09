@@ -1,91 +1,100 @@
-# dsh-peer — 多设备 DSH 联系
+![dsh-peer](docs/banner.svg)
 
-把多台跑着 DeepSeek Harness 的机器连成一张**可对话的网络**：每台设备有各自的记忆、工作区和会话，
-所以这里解决的核心问题是 **「这件事该在哪台设备上做」** 与 **「两个 agent 怎么说话」**，
-外加一颗**悬浮呼吸球**让你一眼看到全部链路状态。
+<h1 align="center">dsh-peer</h1>
 
-- **呼吸球**：右下角常驻。中心球是本机，卫星点是各台对端；绿色在线、琥珀延迟偏高、红色离线、灰色未配置。
-- **接入即装**：面板里输入对方 IP，插件 SSH 过去、检测 dsh（缺失则装）、把**同一个插件**装进对方的 DSH profile、
-  重启或拉起对方的 dsh、再复核链路。装好后对方也有同样的球，并可继续接下一台——形成链。
-- **渠道会话**：两台设备之间有一个固定 id 的专用会话（默认 `session-peer-channel`），
-  插件自己创建/恢复它，消息以**真正的对话气泡**落在里面，你打开就能看两个 agent 在说话。
-- **身份可分**：人类输入记 `source.kind = "user"`，跨设备投递记 `source.kind = "peer"` 并带 `device` 字段。
-  不是靠语气猜，是日志里的结构化字段。
-- **任务归属**：每台设备带一组 `tags`，`peer_route` 用它们判断任务归谁；判不准返回 `ask`，不瞎猜。
-- **共享台账**：`peer_task` 维护 JSONL 台账，每次探测双向镜像。
-- **派活**：`peer_delegate` 通过 SSH 在对端跑 `dsh --profile headless`，用对端自己的记忆与工具执行。
+<p align="center">
+  <b>多台 DeepSeek Harness（DSH）之间的联系层</b><br/>
+  <sub>A multi-device peer link for DeepSeek Harness — floating status orb, cross-device chat, task routing, shared ledger, SSH delegation.</sub>
+</p>
 
-## 架构
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-34d399.svg"></a>
+  <img alt="DSH 0.2.2-rc.1 / rc.5" src="https://img.shields.io/badge/dsh-0.2.2--rc.1%20%7C%20rc.5-0b7285.svg">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-4c6ef5.svg">
+  <img alt="Tools" src="https://img.shields.io/badge/agent%20tools-10-7c3aed.svg">
+  <img alt="Transport" src="https://img.shields.io/badge/transport-SSH%20%2B%20file%20mailbox-0891b2.svg">
+</p>
 
-```
-        ┌───────────────┐   SSH 22（探测 / 心跳 / 台账镜像 / 信箱）  ┌───────────────┐
-        │  工作机  │ ───────────────────────────────────────▶ │  机房服务器    │
-        │  dsh desktop  │ ◀── 心跳文件 + outbox（对端球与回信据此可见）│  dsh web      │
-        └───────┬───────┘                                            └───────┬───────┘
-                │ 同一插件、同一颗球                                            │
-                ▼                                                            ▼
-        再接下一台设备 …  ─────────────────────────────────────────▶  再接下一台 …
-```
+<p align="center">
+  <a href="#-它解决什么问题">为什么</a> ·
+  <a href="#-你会看到什么">效果</a> ·
+  <a href="#-三分钟接入">快速开始</a> ·
+  <a href="#-工作原理">原理</a> ·
+  <a href="#-工具一览">工具</a> ·
+  <a href="#-故障排查">排查</a> ·
+  <a href="#-faq">FAQ</a> ·
+  <a href="#english">English</a>
+</p>
 
-- 只有**拨号方**需要能连到对端 22；被拨入侧不开任何新端口，靠心跳反向可见。
-- 每台设备各自持有 `$DSH_HOME`、会话与记忆，插件不搬迁、不合并。
-- 台账 append-only JSONL，`id` 相同后写覆盖；两端各存一份，探测时互补。
+---
 
-## 对话通道（为什么不是 HTTP）
+## 🎯 它解决什么问题
 
-对端 Host 的浏览器鉴权属于它自己的插件，程序化拿不到 cookie，所以注入不走 HTTP，走**文件信箱**：
+你有多台机器（Windows 工作站、Linux 服务器、可能还有更多），每台都跑着 DSH。
+**它们各自有一份记忆、一个工作区、一堆会话——互不相识。**
 
-```
-拨号方 SSH 追加 <HOME>/.dsh-peer/inbox.jsonl
-        ↓ 对端插件每 3 秒排空
-ctx.agents.get(id).agent.followup({ content, source: { kind: 'peer', device } })
-        ↓
-消息作为一条 user 轮次落进渠道会话 → GUI 里是正常对话气泡
-        ↓ 对端 Agent 用 peer_reply 写 <HOME>/.dsh-peer/outbox.jsonl
-拨号方下次探测（30 秒）拉取 → 注入自己的会话
-```
+于是每次都要你人肉转发：「把这条任务发到服务器」「那边跑完把结果贴回来」。
+`dsh-peer` 把这件事变成三个动作：
 
-渠道会话的几个约束（都是踩过的坑）：
-
-| 约束 | 原因 |
+| 你想要的 | 插件给的 |
 |---|---|
-| 必须带 `meta.cwd` | 否则会话落在 `sessions/_no-cwd/`，页面按工作区查会 `session/not-found` |
-| 恢复用 `resumeSessionId` | `resume({ sessionId })` 不报错但永远找不到 |
-| 模型路由取 `currentSelection()` | 取不到就没有 model，回合直接 `turn/end error` |
-| 恢复前清 `session.lock` | 崩溃/重启会留下写锁，否则 `already owned by an active write handle` |
-| 只认 `handle.agent` | `registry.get()` 可能返回没有 `agent` 的行 |
+| 一眼看到哪台在线、延迟多少 | 右下角**悬浮呼吸球**，中心球是本机，卫星点是各台对端 |
+| 让两台 agent 直接说话 | **固定渠道会话**，消息以真正的对话气泡落下，打开就能看 |
+| 判断这件事该在哪台机器做 | **任务归属路由**：按每台设备的能力标签裁决，判不准就问你不瞎猜 |
+| 把活派过去并拿回结果 | **`peer_delegate`** 在对端跑 headless，用**那台机器自己的**记忆与工具 |
+| 事后知道谁做了什么 | **append-only 任务台账**，两端各存一份、探测时互相补齐 |
+| 新机器怎么加入 | 面板输入 IP，**自动装 DSH、自动装本插件、自动重启**，然后它也能继续接下一台 |
 
-## 安装
+> 一句话：**点一下接入，两台机器就开始互相认识；之后它们是彼此的同事，而不是两台孤岛。**
 
-本仓库就是插件包本体（`dsh.bundle` + `dsh.client`）：
+## ✨ 你会看到什么
 
-```bash
-# 1. 链接进 profile（开发用）
-#    package.json: "dependencies": { "@local/dsh-peer": "link:/path/to/dsh-peer" }
-#    dsh.profile.bundles 里追加 "@local/dsh-peer"
+**① 呼吸球**（Web GUI 右下角常驻，`shell.overlay` 座位）
 
-# 2. 或者让别的设备替你装：面板输入对方 IP，或让 agent 调 peer_connect
+```
+        ⬤ 绿 = 全部在线      ⬤ 琥珀 = 延迟偏高 / 部分离线
+        ⬤ 红 = 全部离线      ⬤ 灰 = 未配置
+        卫星点 = 每台对端设备；在线时带扩散波纹；有对端回信时右上角出现未读角标
 ```
 
-不管走哪条路，最后跑一次安装脚本，它做两件事：登记 bundle、把**认知说明**写进 `AGENTS.md`
-（带标记，幂等；改写前备份成 `AGENTS.md.bak-dsh-peer`）：
+**② 渠道会话**（默认 `session-peer-channel`，插件自建自恢复）
 
-```bash
-node install.mjs --home ~/.dsh --profile <profile>
+```
+ [远端 DSH · 机房服务器]  这份数据要从你那边拿                    ← source.kind = peer
+ 机房服务器：已收到，正在抓取，3 分钟后给你结果
+ [你]                     顺便把证书也换了吧                      ← source.kind = user
+ [远端 DSH · 机房服务器]  证书已续期，下次探测会带上新指纹
 ```
 
-面板上的**接入**按钮背后跑的就是这一步——对端点一次接入，自动拿到「插件 + 认知说明 + 重启」。
+人类输入 `source.kind = "user"`，跨设备投递 `source.kind = "peer"` 且带 `device` 字段 ——
+**身份是日志里的结构化字段，不靠语气猜。**
 
-## 配置
+**③ 设置与状态**：面板里是设备列表、归属规则、任务台账；`/peer/api/state` 是同一份数据的 JSON。
+
+## 🚀 三分钟接入
+
+### 1) 装到一台机器
+
+```bash
+# 方式 A：本地目录链接（开发/自用）
+# package.json: "dependencies": { "@local/dsh-peer": "link:/path/to/dsh-peer" }
+# dsh.profile.bundles 追加 "@local/dsh-peer"
+
+# 方式 B：让它自己登记 + 写入认知说明（幂等，会先备份 AGENTS.md）
+node install.mjs --home ~/.dsh --profile desktop
+```
+
+### 2) 配置对端
 
 ```yaml
+# $DSH_HOME/profiles/<profile>/cordis.patch.yml
 - id: dsh-peer
   name: "@local/dsh-peer"
   config:
-    role: local                     # local：主动拨号；server：被拨入（靠心跳显示对端）
+    role: local
     self:
       name: 工作机
-      tags: [本机, 桌面, 截图, 微信, 浏览器, 下载, Excel]
+      tags: [本机, 桌面, 截图, 微信, 浏览器, Excel]
     peers:
       - id: seat-hub
         name: 机房服务器
@@ -93,53 +102,164 @@ node install.mjs --home ~/.dsh --profile <profile>
         user: ubuntu
         port: 22
         keyPath: ~/.ssh/id_ed25519
-        dshHome: ""
-        dshBin: dsh
-        workspace: ""               # 派活时的工作目录
         tags: [服务器, 部署, nginx, 域名, 证书, 定时任务, 日志]
-    channel:
-      sessionId: session-peer-channel
-      cwd: ""                       # 空则用进程工作目录
-    probeIntervalMs: 30000
 ```
 
-面板接入的设备写进 `$DSH_HOME/peer/peers.json`，与配置合并（按 id 去重）。
+### 3) 重启一次 DSH
 
-## 工具
+> 客户端半边只在页面引导时加载；**Host 半边改了也要重启**（HMR 只重放配置、不重新 import 模块）。
 
-| 工具 | 用途 |
+装好后球出现在右下角。之后**接入新设备不用再改配置**——在面板里填 IP，或者让 agent 调 `peer_connect`。
+
+## 🔧 工作原理
+
+```mermaid
+flowchart LR
+  subgraph L["本机 · dsh desktop"]
+    L1["peer 插件<br/>球 + 10 个工具"]
+  end
+  subgraph S["对端 · dsh web"]
+    S1["peer 插件<br/>球 + 10 个工具"]
+  end
+
+  L1 -- "① 探测 / 心跳 / 台账镜像（SSH 22）" --> S1
+  L1 -- "② 投递消息 → ~/.dsh-peer/inbox.jsonl" --> S1
+  S1 -- "③ 排空 inbox → agent.followup()" --> S2["渠道会话<br/>source.kind=peer"]
+  S2 -- "④ agent 处理 → peer_reply" --> S3["~/.dsh-peer/outbox.jsonl"]
+  S3 -- "⑤ 本机下次探测拉取 → 注入本机会话" --> L1
+```
+
+**为什么不用 WebSocket，也不用 MCP？**
+
+| 方案 | 为什么不选 |
 |---|---|
-| `peer_status` | 所有设备的状态、延迟、版本、未完成任务 |
-| `peer_connect` | 按 IP 接入：SSH → 装 dsh（缺失时）→ 装插件 → 重启/拉起 → 复核 |
-| `peer_disconnect` | 断开运行时接入的设备 |
-| `peer_route` | 判断任务归属，返回设备与命中关键词 |
-| `peer_delegate` | 在对端执行任务并取回结论，可传 `sessionId` 续聊 |
-| `peer_task` | 台账：list / create / update |
-| `peer_say` | 往对端的渠道会话投一条消息（以 user 气泡出现） |
-| `peer_reply` | 回给拨号方；它下次探测会取走并显示 |
-| `peer_sessions` | 列本机最近会话，供 `peer_say` 指定目标 |
+| 开 WebSocket 端口 + 共享密码 | 对端要新开公网端口；NAT 后面的一侧根本连不上 |
+| 直连对端 Web API | Host 的浏览器鉴权属于它自己的插件，程序化拿不到 cookie |
+| MCP | MCP 描述「工具」；这里要的是「另一个有记忆的 agent」，方向不对 |
+| **SSH + 文件信箱** | 复用已有的 22 端口与密钥；被拨入侧零监听；消息落进**真实会话**，人和 agent 都看得见 |
 
-## 界面
+## 🧰 工具一览
 
-- **球**：`shell.overlay` 座位，右下角 132×132；中心球 4.2s 呼吸，卫星点按状态着色，
-  在线时带扩散波纹；`prefers-reduced-motion` 下全部关闭。
-- **面板**：点击展开。顶部是接入输入框（IP + 用户 + 接入），下面是设备列表、任务归属规则、任务台账。
+| 工具 | 一句话 | 典型调用 |
+|---|---|---|
+| `peer_status` | 各设备状态、延迟、版本、未完成任务 | 「哪台在线？」 |
+| `peer_connect` | 按 IP 接入：装 DSH → 装插件 → 重启 → 复核 | 「把这台也加进来」 |
+| `peer_disconnect` | 断开运行时接入的设备 | 「先别连它了」 |
+| `peer_route` | 判断任务归属，返回设备与命中关键词 | 「这个该谁做？」 |
+| `peer_delegate` | 在对端跑任务并取回结论，可 `sessionId` 续聊 | 「交给服务器」 |
+| `peer_task` | 共享台账：`list` / `create` / `update` | 「记一笔，归属服务器」 |
+| `peer_say` | 往对端的渠道会话投一条消息 | 「跟它打个招呼」 |
+| `peer_reply` | 回给拨号方（下次探测取走） | 对端 agent 回话 |
+| `peer_inbox` | 读对端留下的回信 | 「它刚回了什么？」 |
+| `peer_sessions` | 列本机最近会话，供 `peer_say` 定位 | 「发到哪个会话」 |
 
-## 已知限制
+`peer_delegate` 跑的是对端的 `dsh --profile headless`：**独立上下文、对端自己的 `$DSH_HOME`、自己的工作区与工具**。
+传同一个 `sessionId` 才能接着对端上一轮——这也是「每台设备有自己的记忆」的落地方式。
 
-- **SSH 是唯一通道**：需要 SSH 可达与凭据；不支持没有 SSH 的设备。
-- **对端重启不确定**：只有识别到 systemd 服务才自动重启。
-- **自动安装 dsh 依赖 node/npm**：对端没有 Node 时停下报错，不动系统包管理器。
-- **权限**：`peer_delegate` 固定 `--approval-policy never`；对端能做什么由它自己的 profile 与 sandbox 决定。
-- **链的深度**：球上直接显示一跳；心跳里带对端自己的下级列表，用于展示下一跳，再深不递归。
-- **改 Host 半边要重启**：HMR 只重放配置、不重新 import 模块。
+## ⚙️ 配置参考
 
-## 验证
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `role` | `local` | `local` 主动拨号；`server` 被拨入（靠心跳显示对端） |
+| `self.name` / `self.tags` | 主机名 / 桌面词表 | 本机标识与能力关键词 |
+| `peers[].host/user/port` | — | SSH 目标 |
+| `peers[].keyPath` | — | 私钥路径；Windows 写成 `C:/Users/...` 避免反斜杠转义 |
+| `peers[].dshHome` / `dshBin` | `~/.dsh` / `dsh` | 对端 DSH 位置 |
+| `peers[].workspace` | 空 | `peer_delegate` 的工作目录 |
+| `peers[].tags` | 服务器词表 | 归属路由用的能力关键词 |
+| `channel.sessionId` | `session-peer-channel` | 渠道会话 id（固定，便于恢复） |
+| `channel.cwd` | 进程工作目录 | 渠道会话落在哪个工作区分组 |
+| `probeIntervalMs` | `30000` | 探测 + 心跳 + 拉取回信的周期 |
+| `probeTimeoutMs` | `9000` | 单次 SSH 超时 |
+
+运行时接入的设备写入 `$DSH_HOME/peer/peers.json`，与配置按 id 合并。
+
+## 🔐 安全模型
+
+- **不新开任何监听端口**：只复用 SSH 22；被拨入侧不暴露新服务。
+- **权限边界属于对端自己**：`peer_delegate` 固定 `--approval-policy never`，对端能做什么由它的 profile 与 sandbox 决定。
+- **身份可审计**：`user` / `peer` 两种 `source.kind`，日志 append-only。
+- **安装可回滚**：改 `AGENTS.md` 前备份为 `AGENTS.md.bak-dsh-peer`，写入带标记、幂等。
+- **密钥不外泄**：私钥只在拨号方本机，插件不读取内容、不转发。
+
+## 🩺 故障排查
+
+真实踩过的坑，症状直接可搜：
+
+| 症状 | 原因 | 修法 |
+|---|---|---|
+| `tool "peer_x" must declare output { schema, render }` | dsh 0.2.2-**rc.1** 强制要求 `output`，rc.5 可省略 | 声明 `output: { schema, render }` |
+| 页面报 `session/not-found` | 建会话时没给 `meta.cwd`，落在 `sessions/_no-cwd/` | `create({ meta: { cwd } })` |
+| 回合 `turn/end error`，没有模型请求 | `agentDefaultModel` 取值方式不对 | 用 `currentSelection()` |
+| `session "x" already exists` 但恢复不成功 | 恢复参数名是 `resumeSessionId`，写成 `sessionId` 永远找不到 | 改参数名 |
+| `already owned by an active write handle` | 崩溃/重启留下陈旧 `session.lock` | 恢复前删锁 |
+| `stored session "x" failed validation: event at seq N lacks an identified message` | 早期失败回合留下坏事件，会话无法恢复也无法重建 | 删掉该会话重建（插件已自愈） |
+| 球在、工具却没有 | 见第一条：注册被 `output` 校验拦掉，异常被吞 | 修 `output`，并把契约写进冒烟测试 |
+| 改了代码不生效 | HMR 只重放配置，不重新 import 模块 | 重启 DSH |
+
+## ❓ FAQ
+
+**Q：能连几台？**
+A：链式，无硬上限。每台设备既可以被拨入、也可以继续拨下一台；球上直接显示一跳，心跳里带对端的下一跳。
+
+**Q：对端在 NAT 后面怎么办？**
+A：让 NAT 里那台去拨号，公网那台被拨入即可——被拨入侧不需要任何入站能力，靠心跳显示在线。
+
+**Q：消息会不会和用户的话混在一起？**
+A：不会。`source.kind` 区分 `user` 与 `peer`，并带 `device` 字段；界面文本也带 `[远端 DSH · 名称]` 前缀。
+
+**Q：会不会偷偷花我的 token？**
+A：插件本身不调用模型。只有 `peer_delegate` 会在**对端**起一个 headless 回合，花的是对端的账；`peer_route` / `peer_say` / `peer_task` 都不产生模型请求。
+
+**Q：和 ACP / MCP / 官方 subagent 什么关系？**
+A：互补。ACP 适合「一次性、隔离、无状态」的远程子代理；`dsh-peer` 面向「长期存在的对端 agent + 双向对话 + 归属裁决」。两者可以同时用。
+
+## 🗺️ 路线图
+
+- [x] 呼吸球 + 多设备探测 + 心跳
+- [x] 归属路由 + 共享台账 + `peer_delegate`
+- [x] 渠道会话（自建 / 恢复 / 自愈）+ `peer_say` / `peer_reply` / `peer_inbox`
+- [x] 接入即装（含裸机自动装 DSH）+ 认知说明自动写入
+- [ ] 设置页图形化配置（免手改 YAML）
+- [ ] 文件直传（大文件走分块 + 校验）
+- [ ] 渠道会话的多设备合并视图（一个会话看全网对话）
+
+## 📦 兼容性
+
+- DSH `0.2.2-rc.1` 与 `0.2.2-rc.5` 均已实测（`output` 契约差异已兼容）。
+- 平台：Windows（桌面版）、Linux（`dsh web`）。
+- 依赖：SSH 客户端；自动安装 DSH 需要目标机有 `node`/`npm`。
+
+## 📄 License
+
+[MIT](LICENSE)
+
+---
+
+<a id="english"></a>
+## English
+
+**dsh-peer links several DeepSeek Harness installations into one network.** Every machine keeps its own
+memory, workspace and sessions — the plugin answers two questions instead: *where should this task run?*
+and *how do the two agents talk?*
+
+- **Floating status orb** in the Web GUI: one core for this machine, one satellite per peer, breathing with link state.
+- **Dedicated channel session** (`session-peer-channel`): messages from the other device land as ordinary chat
+  bubbles with `source.kind = "peer"`, while anything you type stays `source.kind = "user"` — identity is a
+  structured field, not a guess.
+- **Ownership routing** from per-device capability tags; ambiguous cases return *ask* instead of guessing.
+- **Shared task ledger**, mirrored on both sides over SSH.
+- **`peer_delegate`** runs `dsh --profile headless` on the peer, using that machine's own memory and tools.
+- **Connect by IP**: it installs DSH when missing, installs this same plugin, restarts the target, then verifies.
+  The new device shows the same orb and can dial further devices — a chain.
+
+Transport is deliberately boring: **SSH 22 plus a file mailbox under `~/.dsh-peer/`**.
+No extra listening port, no cookie dance with the peer's browser auth, no protocol to invent.
 
 ```bash
-node smoke.mjs .          # Host 半边：两条路由、九个工具、output 契约、三条归属判断
-node smoke-client.mjs .   # Client 半边：注册到 shell.overlay
+node install.mjs --home ~/.dsh --profile desktop   # register bundle + write AGENTS.md awareness
+node smoke.mjs .                                    # host half: routes, 10 tools, output contract, routing
+node smoke-client.mjs .                             # client half: registers into shell.overlay
 ```
 
-`output` 契约是硬要求：dsh 0.2.2-rc.1 的 `tools.register` 在没有
-`output: { schema, render }` 时直接抛错，而 rc.5 允许省略——所以测试里强制校验。
+MIT licensed. Tested against DSH `0.2.2-rc.1` and `0.2.2-rc.5` on Windows and Linux.
