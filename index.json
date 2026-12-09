@@ -39,33 +39,13 @@
       },
       "versions": [
         {
-          "version": "0.3.3",
-          "publishTimestamp": 1796853999,
-          "source": { "type": "npm" },
-          "engines": { "dsh": ">=0.2.2-rc.1" }
-        },
-        {
-          "version": "0.3.2",
-          "publishTimestamp": 1796853091,
-          "source": { "type": "npm" },
-          "engines": { "dsh": ">=0.2.2-rc.1" }
-        },
-        {
-          "version": "0.3.1",
-          "publishTimestamp": 1796848552,
-          "source": { "type": "npm" },
-          "engines": { "dsh": ">=0.2.2-rc.1" }
-        },
-        {
-          "version": "0.3.0",
-          "publishTimestamp": 1796848094,
-          "source": { "type": "npm" },
-          "engines": { "dsh": ">=0.2.2-rc.1" }
-        },
-        {
-          "version": "0.2.0",
-          "publishTimestamp": 1796832122,
-          "source": { "type": "npm" },
+          "version": "0.4.0",
+          "publishTimestamp": 1796855800,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lpc0387/dsh-peer",
+            "commit": "9751bf5fca9fa522cb7fa1b5c561f41d81f43bdd"
+          },
           "engines": { "dsh": ">=0.2.2-rc.1" }
         }
       ]

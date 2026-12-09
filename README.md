@@ -84,11 +84,12 @@
 ### 1) 装到一台机器
 
 ```bash
-# 从 npm（推荐）
-npm i -g dsh-peer-link
+# 从源码（当前推荐：npm 包正在重建，恢复后这里会换成 npm 一行命令）
+git clone https://github.com/lpc0387/dsh-peer
+node dsh-peer/install.mjs --home ~/.dsh --profile web
 
 # 或让插件登记自己到 profile（幂等，会先备份 AGENTS.md）
-node "$(npm root -g)/dsh-peer-link/install.mjs" --home ~/.dsh --profile web
+node ./install.mjs --home ~/.dsh --profile web
 ```
 
 不想全局装也可以本地链接：
