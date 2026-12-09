@@ -858,12 +858,20 @@ function createLink(ctx, config) {
       await rm(claimed, { force: true })
       return 0
     }
+    // Delivery is idempotent per envelope id: a retried or double-appended message
+    // must appear once in the conversation, not twice.
+    const inboxSeenFile = path.join(mailboxDir, 'inbox.seen.json')
+    let inboxSeen = []
+    try { inboxSeen = JSON.parse(await readFile(inboxSeenFile, 'utf8')) } catch { inboxSeen = [] }
+    const seenInbox = new Set(Array.isArray(inboxSeen) ? inboxSeen : [])
     let delivered = 0
     for (let index = 0; index < lines.length; index += 1) {
       let message
       try { message = JSON.parse(lines[index]) } catch { continue }
+      if (message?.id && seenInbox.has(message.id)) continue
       try {
         await injectLocal(message)
+        if (message?.id) seenInbox.add(message.id)
         delivered += 1
       } catch (error) {
         // Put this line back together with everything after it: a refused batch must
@@ -876,6 +884,7 @@ function createLink(ctx, config) {
       }
     }
     await rm(claimed, { force: true })
+    try { await writeFile(inboxSeenFile, JSON.stringify([...seenInbox].slice(-500)), 'utf8') } catch { /* best effort */ }
     return delivered
   }
 
