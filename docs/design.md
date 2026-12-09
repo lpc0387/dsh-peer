@@ -199,6 +199,8 @@
 | 授权前投递 | ✅ 目标零消息（`asst` 不变） |
 | 批准后放行 | ✅ `grant` 生效，目标被唤醒 |
 | 第二次超 `maxUses` | ✅ `refused` 行 + `uses=1` |
+| 撤销授权后派活 | ✅ `state=revoked`，后续 `delegate` 被拒并留痕 |
+| 离线摘要（>8 条积压） | ⚠️ 逻辑已实现（`wake:false` 的 `inject`），**需真正离线一段时间才能实测**；在线状态下消息成小批到达，按设计逐条唤醒 |
 | 镜像命名 | ✅ 两端标题 `房间镜像 · 只读（dsh-peer）` |
 | 镜像去重 | ✅ `room-cache` 重复 0 条 |
 | 单元/UI 门 | `smoke-room` 14/14、`smoke-ui` 16/16、`smoke` 输出契约 ok |
