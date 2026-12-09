@@ -20,8 +20,8 @@ window.__ModuleLoader__.load({
     const LABEL = {
       online: '全部在线',
       partial: '部分在线',
-      offline: '全部离线',
-      unconfigured: '未配置',
+      offline: '对端全部离线',
+      unconfigured: '仅本机',
       degraded: '延迟偏高',
       unknown: '等待探测',
     }
