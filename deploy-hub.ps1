@@ -1,19 +1,31 @@
 #!/usr/bin/env pwsh
-# Deploy the plugin to the hub and prove it booted. Copying index.js alone is what broke
-# the hub once (room.js was left behind, the bundle failed to import).
-$ErrorActionPreference = 'Stop'
-$key = "$env:USERPROFILE\.ssh\id_ed25519"
-$host_ = 'user@hub.example.com'
-$dir = '~\Documents\deepseek-harness\default-workspace\dsh-peer'
-$dest = '$HOME/.dsh/profiles/web/node_modules/dsh-peer-link'
+# Deploy the plugin to a hub and prove it booted.
+#
+# Every host/user/path is a parameter: this file must never carry a real address.
+# Copying index.js alone is what broke a hub once (room.js was left behind and the
+# bundle failed to import), so all runtime files are uploaded together.
+param(
+  [Parameter(Mandatory = $true)][string] $HubHost,
+  [string] $HubUser = 'ubuntu',
+  [string] $KeyPath = (Join-Path $HOME '.ssh/id_ed25519'),
+  [string] $Profile = 'web',
+  [string] $RemoteDest,
+  [string] $SourceDir = $PSScriptRoot
+)
 
-foreach ($file in @('index.js', 'client.js', 'room.js', 'install.mjs', 'package.json', 'cordis.patch.yml', 'awareness.md')) {
-  & scp -i $key -o BatchMode=yes -q (Join-Path $dir $file) "${host_}:$dest/$file"
+$ErrorActionPreference = 'Stop'
+if (-not $RemoteDest) { $RemoteDest = "/`$HOME/.dsh/profiles/$Profile/node_modules/dsh-peer-link" }
+$target = "$HubUser@$HubHost"
+$files = @('index.js', 'client.js', 'room.js', 'install.mjs', 'package.json', 'cordis.patch.yml', 'awareness.md')
+
+foreach ($file in $files) {
+  $local = Join-Path $SourceDir $file
+  if (-not (Test-Path $local)) { throw "missing $file in $SourceDir" }
+  & scp -i $KeyPath -o BatchMode=yes -q $local "${target}:$RemoteDest/$file"
   if ($LASTEXITCODE -ne 0) { throw "scp failed for $file" }
 }
-Write-Host "uploaded 7 files"
+Write-Host "uploaded $($files.Count) files to $HubHost"
 
-# The local copy is a junction, but the hub is a real directory: verify the import set.
-& ssh -i $key -o BatchMode=yes $host_ "node --check $dest/index.js && node --check $dest/room.js && node --check $dest/client.js" 2>&1 | Out-String | Write-Host
+& ssh -i $KeyPath -o BatchMode=yes $target "node --check $RemoteDest/index.js && node --check $RemoteDest/room.js && node --check $RemoteDest/client.js" 2>&1 | Out-String | Write-Host
 
-& ssh -i $key -o BatchMode=yes $host_ 'sudo systemctl restart dsh; sleep 16; echo "start.stamp: $(cat $HOME/.dsh-peer/start.stamp)"; echo "service: $(systemctl is-active dsh)"; printf "state: "; curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3080/peer/api/state' 2>&1 | Out-String | Write-Host
+& ssh -i $KeyPath -o BatchMode=yes $target 'sudo systemctl restart dsh; sleep 16; echo "start.stamp: $(cat $HOME/.dsh-peer/start.stamp)"; echo "service: $(systemctl is-active dsh)"' 2>&1 | Out-String | Write-Host

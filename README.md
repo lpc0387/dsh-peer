@@ -1,4 +1,4 @@
-![dsh-peer](docs/banner.svg)
+﻿![dsh-peer](docs/banner.svg)
 
 <h1 align="center">dsh-peer</h1>
 
@@ -182,7 +182,7 @@ node "$(npm root -g)/dsh-peer-link/install.mjs" --home ~/.dsh --profile web
     role: local                 # local | hub（hub = 被拨入的写者）
     self: { name: 工作机, tags: [本机, 桌面, 截图] }
     peers:
-      - { id: seat-hub, name: 机房服务器, host: hub.example.com, user: ubuntu, keyPath: ~/.ssh/id_ed25519, tags: [服务器, 部署] }
+      - { id: seat-hub, name: 机房服务器, host: hub.example.com, user: your-user, keyPath: ~/.ssh/id_ed25519, tags: [服务器, 部署] }
     # 房间
     room:
       enabled: true
