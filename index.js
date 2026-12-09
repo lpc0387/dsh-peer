@@ -1201,14 +1201,15 @@ function createLink(ctx, config) {
   }
 
   /**
-   * A reply that answers a request I made may wake me once — that is how a delegation
-   * result comes back. It is opt-in (`room.replyWakes`) because it is the one wake
-   * that is not initiated by a person.
+   * A reply that answers a request I made may wake me once — but only when that
+   * request was real work (`delegate`/`task`). Waking on a reply to plain chat turned
+   * the room into an agent ping-pong: two seats answered each other every few seconds.
    */
   function answersMyRequest(row, rows) {
     if (row.kind_of_message !== 'reply' || !row.ref) return false
     const request = rows.find((item) => Number(item.seq) === Number(row.ref))
     if (!request) return false
+    if (request.kind_of_message !== 'delegate' && request.kind_of_message !== 'task') return false
     return request.from?.seat === seatId && (request.to ?? []).includes(row.from?.seat)
   }
 
@@ -1412,8 +1413,18 @@ function createLink(ctx, config) {
   function appendRoom(entry) {
     if (!hubRoom) throw new Error('本机不是 hub')
     const from = entry.from ?? { kind: 'human', human: humanId, seat: seatId }
-    // `delegate` and `task` both wake the target, so both are command power: a device
-    // must not reach either one without a grant, or the approval card is decorative.
+    // Loop brake: a device may not fill the room with chat/reply. Five in a minute is
+    // already a conversation; more means two agents are answering each other.
+    if (from.kind === 'device' && (entry.kind_of_message === 'chat' || entry.kind_of_message === 'reply')) {
+      const windowMs = 60_000
+      const recent = hubRoom.read(0, 200, null)
+        .filter((row) => row.from?.seat === from.seat && row.kind_of_message !== 'refused'
+          && Date.now() - Date.parse(row.at) < windowMs)
+      if (recent.length >= 5) {
+        hubRoom.append({ from, to: entry.to, kind_of_message: 'refused', text: `${from.seat} 发言过快（60 秒内 ${recent.length} 条），已拦截` })
+        throw new Error('ROOM_RATE_LIMIT')
+      }
+    }
     if ((entry.kind_of_message === 'delegate' || entry.kind_of_message === 'task') && from.kind === 'device') {
       const target = (entry.to ?? [])[0]
       const grant = hubRoom.findGrant({ grantee: from.seat, target, scope: entry.thread ? `thread:${entry.thread}` : undefined })

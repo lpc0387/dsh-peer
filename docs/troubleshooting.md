@@ -154,3 +154,16 @@ node smoke-ui.mjs .       # 面板/角标：真实客户端代码 + 合成状态
 ### hub 上 `request_delegate` 报 `未配置 room.hubPeer`
 
 旧版本在 hub 上也走 SSH 投递。现在 hub 本地写审批行、本地等待；只有 spoke 才需要 `room.hubPeer`。
+
+### 路由处理器里报 `xxx is not defined`
+
+`apply()` 里的路由处理器**不能**直接引用 `createLink` 内部的量（`isHub`、`hubRoom`、`postToHub`、`stamp`…）。
+它们不在同一个作用域，`node --check` 也查不出来，只有点下去才炸，且表现是"按钮没反应"。
+约定：路由层只调 `link.*`（`sayRoom/readRoom/decideRoom/revokeRoom/stamp`），新加动作照此办理。
+`smoke-routes.mjs` 会真的给路由发 POST，这类作用域错误会让测试失败而不是让用户白点。
+
+### 房间突然被两个 agent 刷屏
+
+`room.replyWakes` 开启后，`reply` 能唤醒请求方；若允许"回复普通聊天"也唤醒，两台 agent 会互相应答。
+现在的规则是：**只有 `delegate`/`task` 的回复才唤醒请求方**，并且同一席位 60 秒内超过 5 条 chat/reply 会被 hub 拒写并留 `refused`。
+出现刷屏时先看 `room.jsonl` 里 `kind_of_message` 的比例与时间分布，再确认两端都在跑新版本。
