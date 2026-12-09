@@ -347,9 +347,12 @@ window.__ModuleLoader__.load({
       const targetOptions = useMemo(() => {
         const options = []
         for (const peer of peers) {
-          options.push({ value: peer.id, text: peer.self ? `${peer.name}（本机）` : (peer.name ?? peer.id) })
+          const offline = peer.status === 'offline' || peer.status === 'unconfigured'
+          options.push({ value: peer.id, text: `${peer.self ? `${peer.name}（本机）` : (peer.name ?? peer.id)}${offline ? '（离线）' : ''}` })
         }
-        options.push({ value: '@all', text: `@all（唤醒 ${wakeCount} 台 · 约 ${wakeCount} 回合）` })
+        // Keep the option short: the full cost hint lives on its own line below, so it
+        // cannot squeeze the input box out of the row.
+        options.push({ value: '@all', text: wakeCount > 0 ? `@all（${wakeCount} 台）` : '@all（无在线）' })
         return options
       }, [peers, wakeCount])
 
@@ -424,8 +427,11 @@ window.__ModuleLoader__.load({
             h('select', {
               value: target, onChange: (event) => setTarget(event.target.value),
               'aria-label': '消息目标设备',
+              title: targetOptions.find((option) => option.value === target)?.text ?? '',
               style: {
                 height: 26, fontSize: 11.5, borderRadius: 7, padding: '0 4px',
+                flex: '0 1 auto', minWidth: 78, maxWidth: 132,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                 // Native popups ignore the page theme: pin both colors so the list is
                 // never light-on-light or dark-on-dark.
                 color: 'var(--dsw-text-primary, #e6e8eb)',
@@ -451,7 +457,7 @@ window.__ModuleLoader__.load({
               },
               placeholder: '说点什么…（@ 选设备）', 'aria-label': '房间消息',
               style: {
-                flex: '1 1 auto', minWidth: 0, height: 26, padding: '0 9px', fontSize: 12, color: 'inherit',
+                flex: '1 1 auto', minWidth: 40, height: 26, padding: '0 9px', fontSize: 12, color: 'inherit',
                 background: 'rgba(128,128,128,0.12)',
                 border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))', borderRadius: 7, outline: 'none',
               },
@@ -465,7 +471,10 @@ window.__ModuleLoader__.load({
               },
             }, busy ? '…' : '发送'),
           ),
-          h('div', { style: { fontSize: 9.5, opacity: 0.5 } }, 'Enter 发送 · Shift+Enter 换行 · 身份由通道决定'),
+          h('div', { style: { fontSize: 9.5, opacity: 0.5 } },
+            target === '@all'
+              ? `将唤醒 ${wakeCount} 台（共 ${peers.length} 台，不含本机）· 约 ${wakeCount} 回合 · 身份由通道决定`
+              : 'Enter 发送 · Shift+Enter 换行 · 身份由通道决定'),
         ),
       )
     }

@@ -70,6 +70,11 @@ export function createRoom(dir, options = {}) {
       ...(entry.task ? { task: entry.task } : {}),
       ...(entry.hop !== undefined ? { hop: entry.hop } : {}),
       ...(entry.thread ? { thread: entry.thread } : {}),
+      // Ordered delivery keeps one visual message per group; these fields let the
+      // panel collapse the per-seat copies written for the hub's gating.
+      ...(entry.group ? { group: entry.group } : {}),
+      ...(entry.part !== undefined ? { part: entry.part } : {}),
+      ...(entry.parts !== undefined ? { parts: entry.parts } : {}),
     }
     appendFileSync(roomPath, `${JSON.stringify(record)}\n`, 'utf8')
     return record

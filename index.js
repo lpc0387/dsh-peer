@@ -1252,6 +1252,13 @@ function createLink(ctx, config) {
       hubRoom.append({ from: { kind: 'device', seat: seatId }, to: [to], kind_of_message: 'reply', text: trimmed, ref: seq })
       return
     }
+    // A spoke cannot see this locally: ask the hub before posting a second copy.
+    try {
+      const rows = await readRemoteRoom()
+      const spokeAfter = rows.some((row) => row.from?.seat === seatId && Number(row.seq) > Number(seq)
+        && (row.kind_of_message === 'reply' || row.kind_of_message === 'chat'))
+      if (spokeAfter) return
+    } catch { /* fall through and post */ }
     await postToHub({
       kind: 'room-post',
       from: { kind: 'device', seat: seatId },
@@ -1355,8 +1362,9 @@ function createLink(ctx, config) {
       // the person to this very seat (they picked "本机" in their own panel) is a real
       // request and must wake the agent here.
       if (row.from?.seat === seatId) {
-        const explicitSelf = (row.to ?? []).includes(seatId) && !(row.to ?? []).includes('@all')
-        if (!(explicitSelf && row.from?.kind === 'human')) continue
+        // A person's @all that includes this seat is a request to answer, not an echo.
+        const selfAddressed = (row.to ?? []).includes(seatId)
+        if (!(selfAddressed && row.from?.kind === 'human')) continue
       }
       // Wake policy: only a human message, or an explicitly delegated/task row, may
       // spend a turn here. A device's chat/reply to a person is mirrored for display
@@ -1442,11 +1450,13 @@ function createLink(ctx, config) {
       if (!ordered.includes(target)) ordered.push(target)
     }
     if (ordered.includes('@all')) {
-      // Exclude the SENDER'S seat, not this Host's seat. On the hub `seatId` is the
-      // hub itself, and excluding that made every @all skip the hub — it never replied.
+      // A person's @all reaches every online seat, including the one they are typing
+      // from: "@all 报到" means everyone answers, this machine too. A device's @all
+      // still excludes its own seat, or it would wake itself in a loop.
       const senderSeat = entry.from?.seat
+      const fromHuman = entry.from?.kind === 'human'
       const online = seats
-        .filter((seat) => seat.seat !== senderSeat && seat.online !== false)
+        .filter((seat) => seat.online !== false && (fromHuman || seat.seat !== senderSeat))
         .map((seat) => seat.seat)
       return online.length > 0 ? online : [seatId]
     }
@@ -1512,6 +1522,15 @@ function createLink(ctx, config) {
         throw new Error('ROOM_RATE_LIMIT')
       }
     }
+    // One answer per request per seat. The auto-mirror and the agent's own post can
+    // race, so the hub is the single place that drops the second copy.
+    if (from.kind === 'device' && entry.kind_of_message === 'reply' && entry.ref !== undefined) {
+      const duplicate = hubRoom.read(Math.max(1, Number(entry.ref)), 300, null)
+        .some((row) => row.from?.seat === from.seat && Number(row.ref) === Number(entry.ref) && row.kind_of_message === 'reply')
+      if (duplicate) return null
+    }
+    // `delegate` and `task` both wake the target, so both are command power: a device
+    // must not reach either one without a grant, or the approval card is decorative.
     if ((entry.kind_of_message === 'delegate' || entry.kind_of_message === 'task') && from.kind === 'device') {
       const target = (entry.to ?? [])[0]
       const grant = hubRoom.findGrant({ grantee: from.seat, target, scope: entry.thread ? `thread:${entry.thread}` : undefined })
