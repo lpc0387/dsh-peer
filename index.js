@@ -885,11 +885,13 @@ function createLink(ctx, config) {
   /** Collect the peer's outbox and drop those answers into our own conversation. */
   async function pullOutbox(peer) {
     const result = await sshExec(peer, 'cat "$HOME/.dsh-peer/outbox.jsonl" 2>/dev/null', { timeoutMs: 15_000 })
-    if (!result.ok || !result.stdout.trim()) return 0
+    if (!result.ok) return 0
+    const lines = result.stdout.split('\n').map((item) => item.trim()).filter(Boolean)
     let seen = new Set()
     try { seen = new Set(JSON.parse(await readFile(seenFile, 'utf8'))) } catch { seen = new Set() }
     let delivered = 0
-    for (const line of result.stdout.split('\n').map((item) => item.trim()).filter(Boolean)) {
+    let blocked = false
+    for (const line of lines) {
       let message
       try { message = JSON.parse(line) } catch { continue }
       if (!message?.id || seen.has(message.id)) continue
@@ -898,18 +900,21 @@ function createLink(ctx, config) {
         seen.add(message.id)
         delivered += 1
       } catch {
+        blocked = true
         break
       }
     }
     if (delivered > 0) {
       await mkdir(mailboxDir, { recursive: true })
       await writeFile(seenFile, JSON.stringify([...seen].slice(-500)), 'utf8')
-      // The peer's outbox holds the answers this device just took. Archive then
-      // truncate it, so its unread badge reflects what is still waiting rather
-      // than every answer ever sent.
+    }
+    // Archive and clear the peer's outbox whenever this read got through, even when
+    // nothing was new: otherwise already-collected answers keep the peer's unread
+    // badge lit forever, which is exactly what "badge does not match reality" looks like.
+    if (!blocked) {
       await sshExec(peer, [
         'mkdir -p "$HOME/.dsh-peer"',
-        'test -f "$HOME/.dsh-peer/outbox.jsonl" && cat "$HOME/.dsh-peer/outbox.jsonl" >> "$HOME/.dsh-peer/outbox.delivered.jsonl"',
+        'test -s "$HOME/.dsh-peer/outbox.jsonl" && cat "$HOME/.dsh-peer/outbox.jsonl" >> "$HOME/.dsh-peer/outbox.delivered.jsonl"',
         ': > "$HOME/.dsh-peer/outbox.jsonl"',
       ].join('; '), { timeoutMs: 15_000 })
     }
