@@ -16,7 +16,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { appendFile, mkdir, readFile, readdir, rm, stat as statFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, rename, rm, stat as statFile, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -674,27 +674,40 @@ function createLink(ctx, config) {
     }
   }
 
+  /**
+   * `registry.get()` / `resume()` / `create()` are documented to return an
+   * AgentHandle, but the live registry also answers an Agent directly when a page
+   * already owns the session. Accept both shapes, otherwise a channel that the
+   * person has open in the GUI looks "unreachable" and every injection fails with
+   * "already owned by an active write handle".
+   */
+  function asAgent(candidate) {
+    if (!candidate) return null
+    if (typeof candidate.followup === 'function') return candidate
+    if (candidate.agent && typeof candidate.agent.followup === 'function') return candidate.agent
+    return null
+  }
+
   async function channelAgent() {
     const registry = agentsService()
     if (!registry) throw new Error('这台设备没有 agents 服务')
     const cwd = String(config.channel?.cwd ?? process.cwd())
     const route = defaultRoute()
-    // This plugin's own live handle wins: `registry.get()` can answer a row without
-    // an Agent, and a second drain must not try to resume a session it already owns.
-    const owned = channelHandles.get(channelSessionId)
-    if (owned?.agent) return owned
-    const live = registry.get(channelSessionId)
-    // `get()` can answer a row without a live Agent; only a handle drives a turn.
-    if (live?.agent) return live
+    // This plugin's own live agent wins: `registry.get()` can answer a row without an
+    // Agent, and a second drain must not try to resume a session it already owns.
+    const owned = asAgent(channelHandles.get(channelSessionId))
+    if (owned) return owned
+    const live = asAgent(registry.get(channelSessionId))
+    if (live) return live
     await clearStaleLock()
     let resumeFailure = null
     try {
       // The resume option is `resumeSessionId`, not `sessionId`.
-      const resumed = await registry.resume({
+      const resumed = asAgent(await registry.resume({
         resumeSessionId: channelSessionId,
         ...(route ? { agentOptions: route } : {}),
-      })
-      if (resumed?.agent) {
+      }))
+      if (resumed) {
         channelHandles.set(channelSessionId, resumed)
         void stamp('channel.stamp', `resumed ${channelSessionId} route=${route ? `${route.provider}/${route.model}` : 'default'}`)
         return resumed
@@ -711,7 +724,7 @@ function createLink(ctx, config) {
     if (route) options.agentOptions = route
     let created
     try {
-      created = await registry.create(options)
+      created = asAgent(await registry.create(options))
     } catch (error) {
       const text = String(error?.message ?? '')
       // Two different failures need opposite handling:
@@ -730,12 +743,12 @@ function createLink(ctx, config) {
         }
         void stamp('channel.stamp', `replacing corrupt ${channelSessionId}`)
         await removeStoredChannel()
-        created = await registry.create(options)
+        created = asAgent(await registry.create(options))
       } else {
         throw error
       }
     }
-    if (!created?.agent) throw new Error('创建渠道会话后没有拿到可用句柄')
+    if (!created) throw new Error('创建渠道会话后没有拿到可用 Agent')
     channelHandles.set(channelSessionId, created)
     void stamp('channel.stamp', `created ${channelSessionId} route=${route ? `${route.provider}/${route.model}` : 'default'}`)
     return created
@@ -790,15 +803,15 @@ function createLink(ctx, config) {
     if (!registry) throw new Error('这台设备没有 agents 服务')
     // The channel owns its own session by default: it is created (or resumed) on
     // demand, so a peer message never depends on someone opening a conversation.
-    let handle = sessionId ? (registry.get(sessionId) ?? undefined) : undefined
-    if (!handle) handle = await channelAgent()
+    let agent = sessionId ? asAgent(registry.get(sessionId)) : null
+    if (!agent) agent = await channelAgent()
     const content = [{ type: 'text', text }]
     const source = { kind: 'peer', device: from ?? self.name, channel: 'dsh-peer' }
     // `followup()` takes a complete UserMessage, not just `{ content, source }`.
     // A message without an id is written un-identified, and the Host then refuses
     // to reload the session ("event at seq N lacks an identified message"), which
     // corrupts the whole channel. Mirror the shape the prompt controller uses.
-    await handle.agent.followup({
+    await agent.followup({
       id: randomUUID(),
       role: 'user',
       content,
@@ -828,27 +841,41 @@ function createLink(ctx, config) {
 
   async function drainOnce() {
     void stamp('drain.stamp', 'tick')
+    // Claim the queue by renaming it: SSH keeps appending to inbox.jsonl while this
+    // batch is processed, and nothing appended during the swap can be lost. Clearing
+    // the file before processing used to drop messages written in that window.
+    const claimed = path.join(mailboxDir, 'inbox.processing.jsonl')
+    try {
+      await mkdir(mailboxDir, { recursive: true })
+      await rename(inboxFile, claimed)
+    } catch {
+      return 0
+    }
     let text = ''
-    try { text = await readFile(inboxFile, 'utf8') } catch { return 0 }
+    try { text = await readFile(claimed, 'utf8') } catch { text = '' }
     const lines = text.split('\n').map((line) => line.trim()).filter(Boolean)
-    if (lines.length === 0) return 0
-    await writeFile(inboxFile, '', 'utf8')
+    if (lines.length === 0) {
+      await rm(claimed, { force: true })
+      return 0
+    }
     let delivered = 0
-    for (const line of lines) {
+    for (let index = 0; index < lines.length; index += 1) {
       let message
-      try { message = JSON.parse(line) } catch { continue }
+      try { message = JSON.parse(lines[index]) } catch { continue }
       try {
         await injectLocal(message)
         delivered += 1
       } catch (error) {
-        // Put it back so nothing is lost when no session is live yet.
-        await appendFile(inboxFile, `${line}\n`, 'utf8')
-        const message = error instanceof Error ? error.message : String(error)
-        void stamp('inject-error.stamp', message)
-        ctx.logger?.warn?.(`dsh-peer: 注入失败：${message}`)
+        // Put this line back together with everything after it: a refused batch must
+        // not drop the remaining messages.
+        await appendFile(inboxFile, `${lines.slice(index).join('\n')}\n`, 'utf8')
+        const failure = error instanceof Error ? error.message : String(error)
+        void stamp('inject-error.stamp', failure)
+        ctx.logger?.warn?.(`dsh-peer: 注入失败：${failure}`)
         break
       }
     }
+    await rm(claimed, { force: true })
     return delivered
   }
 
