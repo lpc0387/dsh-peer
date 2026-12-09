@@ -19,6 +19,15 @@ jobs:
       - name: host half (routes, tools, output contract, routing)
         run: node smoke.mjs .
 
+      - name: room storage (seq, addressing, grants, approvals)
+        run: node smoke-room.mjs
+
+      - name: action routes (POST handlers really run, both roles)
+        run: node smoke-routes.mjs .
+
+      - name: offline rule (one quiet digest, cursor advances)
+        run: node smoke-offline.mjs .
+
       - name: client half (registers into shell.overlay)
         run: node smoke-client.mjs .
 
