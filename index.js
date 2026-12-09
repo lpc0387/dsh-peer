@@ -18,6 +18,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { appendFile, mkdir, readFile, readdir, rm, stat as statFile, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 /** The HTTP carrier (routes) and the browser trust fence, plus the tool seat. */
@@ -675,6 +676,10 @@ function createLink(ctx, config) {
     if (!registry) throw new Error('这台设备没有 agents 服务')
     const cwd = String(config.channel?.cwd ?? process.cwd())
     const route = defaultRoute()
+    // This plugin's own live handle wins: `registry.get()` can answer a row without
+    // an Agent, and a second drain must not try to resume a session it already owns.
+    const owned = channelHandles.get(channelSessionId)
+    if (owned?.agent) return owned
     const live = registry.get(channelSessionId)
     // `get()` can answer a row without a live Agent; only a handle drives a turn.
     if (live?.agent) return live
@@ -772,7 +777,16 @@ function createLink(ctx, config) {
     if (!handle) handle = await channelAgent()
     const content = [{ type: 'text', text }]
     const source = { kind: 'peer', device: from ?? self.name, channel: 'dsh-peer' }
-    await handle.agent.followup({ content, source })
+    // `followup()` takes a complete UserMessage, not just `{ content, source }`.
+    // A message without an id is written un-identified, and the Host then refuses
+    // to reload the session ("event at seq N lacks an identified message"), which
+    // corrupts the whole channel. Mirror the shape the prompt controller uses.
+    await handle.agent.followup({
+      id: randomUUID(),
+      role: 'user',
+      content,
+      source,
+    })
     return { sessionId: channelSessionId, delivered: true }
   }
 
