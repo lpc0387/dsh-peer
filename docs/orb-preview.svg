@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" role="img" aria-label="dsh-peer 面板与悬浮呼吸球示意">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#101720"/>
+      <stop offset="100%" stop-color="#0a141b"/>
+    </linearGradient>
+    <radialGradient id="core2" cx="36%" cy="30%" r="78%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="45%" stop-color="#34d399" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#0f766e" stop-opacity="0.7"/>
+    </radialGradient>
+    <radialGradient id="halo2" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="900" height="520" fill="url(#bg2)"/>
+  <text x="28" y="34" font-family="'Segoe UI','Noto Sans SC',sans-serif" font-size="13" fill="#5f7a86">示意圖 · 實際渲染為深色/淺色主題自適應的向量圖形</text>
+
+  <!-- panel -->
+  <g transform="translate(40,60)" font-family="'Segoe UI','Noto Sans SC',sans-serif">
+    <rect width="420" height="430" rx="14" fill="#171d24" stroke="#26313a"/>
+    <!-- header -->
+    <text x="16" y="30" font-size="14" font-weight="700" fill="#e6e8eb">多設備 DSH 联系</text>
+    <rect x="150" y="16" width="72" height="20" rx="10" fill="#34d399" fill-opacity="0.16" stroke="#34d399" stroke-opacity="0.35"/>
+    <text x="186" y="30" font-size="11" fill="#34d399" text-anchor="middle">全部在线</text>
+    <text x="330" y="29" font-size="11" fill="#c7ced4">探测</text>
+    <text x="398" y="30" font-size="15" fill="#8a9aa5">×</text>
+    <line x1="0" y1="46" x2="420" y2="46" stroke="#26313a"/>
+
+    <!-- connect row -->
+    <rect x="14" y="58" width="250" height="28" rx="7" fill="#1e252d" stroke="#2c3843"/>
+    <text x="24" y="77" font-size="11.5" fill="#6f8492">設備 IP，如 hub.example.com</text>
+    <rect x="270" y="58" width="58" height="28" rx="7" fill="#1e252d" stroke="#2c3843"/>
+    <text x="299" y="77" font-size="11.5" fill="#c7ced4" text-anchor="middle">ubuntu</text>
+    <rect x="334" y="58" width="56" height="28" rx="7" fill="#34d399"/>
+    <text x="362" y="77" font-size="11.5" fill="#06231c" text-anchor="middle" font-weight="700">接入</text>
+    <line x1="0" y1="96" x2="420" y2="96" stroke="#26313a"/>
+
+    <!-- peers -->
+    <g font-size="12">
+      <circle cx="24" cy="118" r="4.5" fill="#34d399"/>
+      <text x="38" y="114" fill="#e6e8eb" font-weight="600">机房服务器</text>
+      <text x="38" y="130" fill="#7a8b95" font-size="10.5">hub.example.com · 38ms · 0.2.2-rc.1 · 待办 2</text>
+
+      <circle cx="24" cy="164" r="4.5" fill="#34d399"/>
+      <text x="38" y="160" fill="#e6e8eb" font-weight="600">實驗室 NUC</text>
+      <text x="38" y="176" fill="#7a8b95" font-size="10.5">192.168.1.24 · 12ms · 0.2.2-rc.5 · 待办 0</text>
+
+      <circle cx="24" cy="210" r="4.5" fill="#f87171"/>
+      <text x="38" y="206" fill="#e6e8eb" font-weight="600">備用 VPS</text>
+      <text x="38" y="222" fill="#7a8b95" font-size="10.5">45.76.x.x · ssh 失敗 · 心跳已停止 412s</text>
+    </g>
+    <line x1="0" y1="240" x2="420" y2="240" stroke="#26313a"/>
+
+    <!-- routing -->
+    <text x="14" y="262" font-size="11" font-weight="700" fill="#9aa7b0">任务归属规则</text>
+    <g font-size="11" fill="#9aa7b0">
+      <text x="14" y="284" fill="#e6e8eb">机房服务器</text><text x="92" y="284">服务器 / 部署 / nginx / 域名</text>
+      <text x="14" y="304" fill="#e6e8eb">本機 Windows</text><text x="92" y="304">桌面 / 截图 / 微信 / Excel</text>
+    </g>
+    <line x1="0" y1="320" x2="420" y2="320" stroke="#26313a"/>
+
+    <!-- ledger -->
+    <text x="14" y="342" font-size="11" font-weight="700" fill="#9aa7b0">任务台账</text>
+    <g font-size="11">
+      <circle cx="20" cy="360" r="3" fill="#fbbf24"/><text x="32" y="364" fill="#d7dde2">抓取 poedb 神聖石價</text><text x="356" y="364" fill="#7a8b95">进行中</text>
+      <circle cx="20" cy="384" r="3" fill="#34d399"/><text x="32" y="388" fill="#d7dde2">續期 dsh.example.com 憑證</text><text x="356" y="388" fill="#7a8b95">完成</text>
+      <circle cx="20" cy="408" r="3" fill="#fbbf24"/><text x="32" y="412" fill="#d7dde2">比價表匯出 Excel</text><text x="356" y="412" fill="#7a8b95">待办</text>
+    </g>
+  </g>
+
+  <!-- orb -->
+  <g transform="translate(690,330)">
+    <circle cx="0" cy="0" r="96" fill="url(#halo2)"/>
+    <line x1="0" y1="0" x2="52" y2="-62" stroke="#34d399" stroke-width="1.6" stroke-dasharray="3 5" opacity="0.55"/>
+    <line x1="0" y1="0" x2="62" y2="46" stroke="#34d399" stroke-width="1.6" stroke-dasharray="3 5" opacity="0.55"/>
+    <line x1="0" y1="0" x2="-58" y2="54" stroke="#f87171" stroke-width="1.6" stroke-dasharray="3 5" opacity="0.4"/>
+    <circle cx="0" cy="0" r="46" fill="url(#core2)" filter="url(#soft)"/>
+    <ellipse cx="-14" cy="-18" rx="15" ry="9" fill="#ffffff" opacity="0.35" transform="rotate(-18 -14 -18)"/>
+    <circle cx="52" cy="-62" r="10" fill="#34d399"/>
+    <circle cx="62" cy="46" r="10" fill="#34d399"/>
+    <circle cx="-58" cy="54" r="9" fill="#f87171" opacity="0.85"/>
+    <!-- badge -->
+    <circle cx="34" cy="-36" r="13" fill="#f87171" stroke="#0a141b" stroke-width="3"/>
+    <text x="34" y="-36" font-size="11" font-weight="700" fill="#ffffff" text-anchor="middle" dominant-baseline="central">2</text>
+  </g>
+  <text x="690" y="452" font-family="'Segoe UI','Noto Sans SC',sans-serif" font-size="11.5" fill="#7a8b95" text-anchor="middle">中心球 = 本机 · 卫星点 = 各台对端 · 角标 = 未读回信</text>
+</svg>

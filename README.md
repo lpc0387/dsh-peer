@@ -49,6 +49,10 @@
 
 ## ✨ 你会看到什么
 
+<p align="center">
+  <img src="docs/orb-preview.svg" width="640" alt="dsh-peer 面板与悬浮呼吸球示意">
+</p>
+
 **① 呼吸球**（Web GUI 右下角常驻，`shell.overlay` 座位）
 
 ```
