@@ -596,9 +596,13 @@ function createLink(ctx, config) {
    * running plugin drains it and calls `agent.followup()`, which lands in the
    * conversation as a user message — visible to the person watching that GUI.
    */
-  const inboxFile = path.join(dshHome(), 'peer', 'inbox.jsonl')
-  const outboxFile = path.join(dshHome(), 'peer', 'outbox.jsonl')
-  const seenFile = path.join(dshHome(), 'peer', 'seen.json')
+  // Both sides address the same path: the peer writes it over SSH as
+  // "$HOME/.dsh-peer/...", so the reader must key off the process home rather
+  // than DSH_HOME (an isolated home would otherwise never see the message).
+  const mailboxDir = path.join(os.homedir(), '.dsh-peer')
+  const inboxFile = path.join(mailboxDir, 'inbox.jsonl')
+  const outboxFile = path.join(mailboxDir, 'outbox.jsonl')
+  const seenFile = path.join(mailboxDir, 'seen.json')
 
   function agentsService() {
     try { return ctx.get('agents') } catch { return undefined }
@@ -674,7 +678,7 @@ function createLink(ctx, config) {
   /** Queue a reply for the dialling device, which collects it on its next probe. */
   async function replyToPeer({ text, sessionId, to }) {
     const record = { id: `msg-${Date.now().toString(36)}`, at: new Date().toISOString(), text: String(text ?? ''), sessionId: sessionId ?? null, to: to ?? null }
-    await mkdir(path.dirname(outboxFile), { recursive: true })
+    await mkdir(mailboxDir, { recursive: true })
     await appendFile(outboxFile, `${JSON.stringify(record)}\n`, 'utf8')
     return record
   }
@@ -712,7 +716,7 @@ function createLink(ctx, config) {
       }
     }
     if (delivered > 0) {
-      await mkdir(path.dirname(seenFile), { recursive: true })
+      await mkdir(mailboxDir, { recursive: true })
       await writeFile(seenFile, JSON.stringify([...seen].slice(-500)), 'utf8')
     }
     return delivered
