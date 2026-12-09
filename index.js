@@ -2143,6 +2143,9 @@ function createLink(ctx, config) {
 }
 
 /** Plugin entry. */
+/** Test seam: build a link without a Host, so rules can be driven directly. */
+export const __test = { createLink }
+
 export function apply(ctx, rawConfig) {
   const config = rawConfig ?? {}
   const link = createLink(ctx, config)

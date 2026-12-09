@@ -77,8 +77,17 @@ window.__ModuleLoader__.load({
             body: JSON.stringify(payload),
           })
           const body = await response.json().catch(() => null)
-          if (body?.ok) setState(body)
-          else if (body?.error) setError(body.error.message)
+          // An action answers with its own result ({ok, seq, status, grant}), not with a
+          // snapshot. Adopting it as state wiped peers/routes and made the panel look
+          // disconnected for a moment, so only a real snapshot is adopted.
+          if (body?.ok) {
+            if (Array.isArray(body.peers) && body.room !== undefined) setState(body)
+            else await load()
+          } else if (body?.error) {
+            setError(body.error.message)
+          } else {
+            setError(`HTTP ${response.status}`)
+          }
           return body
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : String(cause))
@@ -86,7 +95,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [])
+      }, [load])
 
       useEffect(() => {
         let alive = true
@@ -312,7 +321,12 @@ window.__ModuleLoader__.load({
           onScroll,
           style: { flex: '1 1 auto', overflowY: 'auto', padding: '8px 12px 4px', minHeight: 120 },
         },
-          !room && h('div', { style: { fontSize: 12, opacity: 0.7, paddingTop: 10 } }, '房间未启用（配置 room.enabled）'),
+          !room && h('div', { style: { paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
+            h('div', { style: { fontSize: 11, opacity: 0.55 } }, '正在同步房间…'),
+            [0, 1, 2].map((index) => h('div', {
+              key: `skeleton-${index}`,
+              style: { height: 34, borderRadius: 10, background: 'rgba(128,128,128,0.10)', width: `${86 - index * 12}%` },
+            }))),
           room && room.hub === false && !room.hubPeer && h('div', { style: { fontSize: 12, opacity: 0.8, paddingTop: 10 } }, '未配置 room.hubPeer，无法连接房间'),
           timeline.length === 0 && room
             ? h('div', { style: { fontSize: 12, opacity: 0.65, paddingTop: 10 } }, room.hub ? '房间还没有消息。说一句试试，或 @某台设备。' : '还没有收到房间消息。')

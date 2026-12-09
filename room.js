@@ -11,7 +11,7 @@
  *   grants.jsonl    issued command rights: grantee, target, scope, uses, state
  *   delivery.jsonl  per-message delivery receipts (ok / failed / queued)
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 const ROOM = 'room.jsonl'
@@ -173,7 +173,11 @@ export function createRoom(dir, options = {}) {
     if (index < 0) return null
     rows[index] = { ...rows[index], approval: { ...rows[index].approval, ...patch } }
     cachedSeq = null
-    writeFileSync(roomPath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8')
+    // Write beside the file and rename: a concurrent reader must never see a half file
+    // (a truncated rewrite looked like the panel had lost the room for a moment).
+    const tmp = `${roomPath}.tmp-${process.pid}`
+    writeFileSync(tmp, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8')
+    renameSync(tmp, roomPath)
     return rows[index]
   }
 
