@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process'
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat as statFile, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import https from 'node:https'
 import { createRoom } from './room.js'
 import { fileURLToPath } from 'node:url'
 
@@ -181,6 +182,16 @@ function probeCommand(peer) {
     `cat "$HOME/.dsh-peer/ledger.jsonl" 2>/dev/null | tail -n ${LEDGER_TAIL}`,
     'true',
   ].join('; ')
+}
+
+/**
+ * A Windows peer answers `ver` instead of POSIX commands. Detection is deliberately
+ * separate from installation: the form decides *how* (or whether) this plugin may
+ * install anything remotely, because a desktop app cannot be restarted like a
+ * systemd unit.
+ */
+function windowsProbeCommand() {
+  return 'ver & echo HOME=%USERPROFILE% & where dsh 2>nul & dir /b "%USERPROFILE%\\.dsh\\profiles" 2>nul'
 }
 
 /** Build the plugin's working state and behaviour. */
@@ -1355,6 +1366,7 @@ function createLink(ctx, config) {
   async function inspectPeer(peer) {
     const command = [
       'echo "HOME=$HOME"',
+      'uname -s 2>/dev/null',
       'command -v dsh >/dev/null 2>&1 && echo "DSH=yes" || echo "DSH=no"',
       'command -v node >/dev/null 2>&1 && echo "NODE=yes" || echo "NODE=no"',
       'pgrep -f "dsh web" >/dev/null 2>&1 && echo "RUNNING=yes" || echo "RUNNING=no"',
@@ -1368,6 +1380,16 @@ function createLink(ctx, config) {
     if (!result.ok) {
       throw new Error(`无法连接 ${peer.host}：${(result.stderr || 'ssh 失败').split('\n').filter(Boolean).slice(-1)[0]}`)
     }
+    // A shell that cannot even expand $HOME is not POSIX: the target is Windows.
+    if (!/HOME=/.test(result.stdout)) {
+      const windows = await inspectWindows(peer)
+      if (windows) {
+        const error = new Error(`目标是 Windows 上的 DSH（${windows.summary}）`)
+        error.form = 'windows'
+        error.detail = windows
+        throw error
+      }
+    }
     const section = (name, next) => {
       const start = result.stdout.indexOf(`${name}:\n`)
       if (start < 0) return []
@@ -1378,12 +1400,30 @@ function createLink(ctx, config) {
     }
     const homeLine = result.stdout.split('\n').find((line) => line.startsWith('HOME='))
     return {
+      form: /Darwin/.test(result.stdout) ? 'macos' : 'linux',
       home: homeLine ? homeLine.slice(5).trim() : '',
       hasDsh: result.stdout.includes('DSH=yes'),
       hasNode: result.stdout.includes('NODE=yes'),
       running: result.stdout.includes('RUNNING=yes'),
       profiles: section('PROFILES', 'UNITS'),
       units: section('UNITS', 'END'),
+    }
+  }
+
+  /** Probe a Windows peer far enough to name it and refuse to modify it. */
+  async function inspectWindows(peer) {
+    const result = await sshExec(peer, windowsProbeCommand(), { timeoutMs: 25_000 })
+    if (!result.ok || !/Windows/i.test(result.stdout)) return null
+    const text = result.stdout
+    const home = (text.match(/HOME=([^\r\n]+)/) ?? [])[1]?.trim() ?? ''
+    const profiles = text.split(/[\r\n]+/)
+      .map((line) => line.trim())
+      .filter((line) => line && !/Windows|Microsoft|HOME=|^Where:|^\[/.test(line) && !/^dsh(\.cmd|\.exe)?$/i.test(line))
+    return {
+      form: 'windows',
+      home,
+      profiles,
+      summary: `HOME=${home || '未知'}，profiles=${profiles.join(' / ') || '未知'}`,
     }
   }
 
@@ -1442,8 +1482,69 @@ function createLink(ctx, config) {
     return 'latest'
   }
 
+  /** Version of the bundle this Host is running, from its own package.json. */
+  function bundleVersion() {
+    try {
+      const here = path.dirname(fileURLToPath(import.meta.url))
+      const manifest = JSON.parse(readFileSync(path.join(here, 'package.json'), 'utf8'))
+      return String(manifest.version ?? '0.0.0')
+    } catch {
+      return '0.0.0'
+    }
+  }
+
+  /** Dotted-numeric compare, with a prerelease suffix losing to its release. */
+  function compareVersions(left, right) {
+    const split = (value) => String(value).split('-')[0].split('.').map((part) => Number.parseInt(part, 10) || 0)
+    const a = split(left)
+    const b = split(right)
+    for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+      const diff = (a[i] ?? 0) - (b[i] ?? 0)
+      if (diff !== 0) return diff > 0 ? 1 : -1
+    }
+    const leftPre = String(left).includes('-')
+    const rightPre = String(right).includes('-')
+    if (leftPre && !rightPre) return -1
+    if (!leftPre && rightPre) return 1
+    return 0
+  }
+
+  /** Latest published version of the bundle, or null when npm is unreachable. */
+  function latestPublishedVersion(name = 'dsh-peer-link', timeoutMs = 6000) {
+    return new Promise((resolve) => {
+      const request = https.get(`https://registry.npmjs.org/${name}/latest`, { timeout: timeoutMs }, (response) => {
+        if (response.statusCode !== 200) { response.resume(); resolve(null); return }
+        let body = ''
+        response.setEncoding('utf8')
+        response.on('data', (chunk) => { body += chunk })
+        response.on('end', () => {
+          try {
+            resolve(JSON.parse(body).version ?? null)
+          } catch {
+            resolve(null)
+          }
+        })
+      })
+      request.on('timeout', () => { request.destroy(); resolve(null) })
+      request.on('error', () => resolve(null))
+    })
+  }
+
   /**
-   * Connect one device: prove SSH, install this same plugin into its DSH profile,
+   * A newly connected device must end up on the newest bundle, not on whatever this
+   * Host happens to be running. Prefer the registry when it is strictly newer than
+   * the local build; otherwise ship the local build (it may carry unreleased fixes).
+   */
+  async function plannedBundleVersion() {
+    const local = bundleVersion()
+    const published = await latestPublishedVersion()
+    if (published && compareVersions(published, local) > 0) {
+      return { version: published, source: 'npm', local }
+    }
+    return { version: local, source: 'local', local }
+  }
+
+  /** Connect one device: prove SSH, install this same plugin into its DSH profile,
    * restart its dsh when a service is recognizable, then verify by probing again.
    * The new device runs the same orb and can dial further devices — a chain.
    */
@@ -1464,7 +1565,62 @@ function createLink(ctx, config) {
     }
     const peer = normalizePeer(entry, peers.length)
 
-    let info = await inspectPeer(peer)
+    let info
+    try {
+      info = await inspectPeer(peer)
+    } catch (error) {
+      // The form decides whether this plugin may install remotely at all: a Windows
+      // desktop app cannot be restarted like a systemd unit, and its profile layout
+      // differs, so the honest answer is a precise instruction instead of a half-install.
+      if (error?.form === 'windows') {
+        const detail = error.detail ?? {}
+        throw new Error([
+          `目标是 Windows 桌面 DSH（${detail.summary ?? '已识别为 Windows'}），本插件不远程安装它。`,
+          '在那台机器上执行：',
+          '  1) npm i -g dsh-peer-link',
+          `  2) node "<npm 全局目录>\\node_modules\\dsh-peer-link\\install.mjs" --home "%USERPROFILE%\\.dsh" --profile ${String(request.profile ?? 'desktop')}`,
+          '  3) 关掉再打开那台设备的 DSH（桌面端只能由人重启），然后回到面板点「探测」',
+        ].join('\n'))
+      }
+      throw error
+    }
+    note('设备形态', true, `${info.form ?? 'linux'}${info.running ? ' · dsh web 在运行' : ''}${info.units?.length ? ` · 服务 ${info.units[0]}` : ''}`)
+
+    /** Restart (or start) the target and finish the seat bookkeeping. */
+    const finishConnect = async () => {
+      const units = info.units.filter((unit) => unit.endsWith('.service'))
+      if (units.length > 0) {
+        for (const unit of units.slice(0, 3)) {
+          const restart = await sshExec(peer, `systemctl --user restart ${shellQuote(unit)} 2>/dev/null || systemctl restart ${shellQuote(unit)}`, { timeoutMs: 40_000 })
+          note('重启对端 dsh', restart.ok, restart.ok ? `${unit} 已重启` : `${unit} 重启失败`)
+        }
+      } else if (info.running) {
+        note('重启对端 dsh', false, '对端 dsh web 正在运行但不是 systemd 服务：请手动重启一次，球才会出现')
+      } else if (request.start === false) {
+        note('启动对端 dsh', false, '对端没有运行中的 dsh：插件已装好，下次启动即可看到球')
+      } else {
+        const webHost = String(request.webHost ?? host).trim()
+        const webPort = Number(request.webPort ?? 4096) || 4096
+        const start = await sshExec(peer, [
+          'mkdir -p "$HOME/.dsh-peer"',
+          'cd "$HOME"',
+          `nohup dsh web --host ${shellQuote(webHost)} --port ${webPort} > "$HOME/.dsh-peer/web.log" 2>&1 &`,
+          'echo $! > "$HOME/.dsh-peer/web.pid"',
+          'sleep 3',
+          'tail -n 30 "$HOME/.dsh-peer/web.log"',
+        ].join('; '), { timeoutMs: 120_000 })
+        const urlMatch = /https?:\/\/[^\s"'<>]+/.exec(start.stdout)
+        note('启动对端 dsh', Boolean(urlMatch) || start.ok,
+          urlMatch ? `已在后台启动，打开：${urlMatch[0]}` : '已后台启动 dsh web，首次启动较慢，请稍后重试探测')
+      }
+
+      await addStoredPeer(entry)
+      registerPeer(peer)
+      await probePeer(peer)
+      const state = runtime.get(peer.id)
+      note('复核连接', state?.status === 'online' || state?.status === 'degraded', `${state?.status ?? 'unknown'}${state?.latencyMs ? ` · ${state.latencyMs}ms` : ''}`)
+      return { peer: peer.id, name: peer.name, host: peer.host, steps }
+    }
     note('SSH 连接', true, `${peer.user}@${peer.host}:${peer.port} 可达`)
 
     // A bare machine is still worth dialing: DSH itself can be installed first.
@@ -1497,6 +1653,24 @@ function createLink(ctx, config) {
       const init = await sshExec(peer, `dsh web --help >/dev/null 2>&1; ls -d ${shellQuote(`${home}/.dsh/profiles/${profile}`)}`, { timeoutMs: 180_000 })
       note('初始化 profile', init.ok, init.ok ? `profile ${profile} 已就绪` : `profile ${profile} 未能初始化`)
       if (!init.ok) throw new Error(`对端无法初始化 profile ${profile}`)
+    }
+
+    // A newly connected device must end up on the newest bundle, not on whatever this
+    // Host happens to run: compare the registry against the local build first.
+    const planned = await plannedBundleVersion()
+    note('版本检查', true, `本机 ${planned.local} · npm ${planned.source === 'npm' ? planned.version : '（不高于本机）'} → 安装 ${planned.version}（来源：${planned.source === 'npm' ? 'npm' : '本机打包'}）`)
+
+    if (planned.source === 'npm') {
+      const add = await sshExec(peer, `dsh plugin --profile ${shellQuote(profile)} add dsh-peer-link@${planned.version}`, { timeoutMs: 300_000 })
+      if (!add.ok) throw new Error(`npm 安装失败：${(add.stderr || add.stdout).split('\n').filter(Boolean).slice(-1)[0] ?? 'pnpm 失败'}`)
+      note('从 npm 安装', true, `dsh-peer-link@${planned.version}`)
+      const npmDest = `${home}/.dsh/profiles/${profile}/node_modules/dsh-peer-link`
+      const registered = await sshExec(peer, `node ${shellQuote(`${npmDest}/install.mjs`)} --home ${shellQuote(home)} --profile ${shellQuote(profile)}`, { timeoutMs: 60_000 })
+      note('登记到 profile', registered.ok, registered.ok
+        ? registered.stdout.trim().split('\n').filter(Boolean).join('；') || '已写入'
+        : `请手动登记：${(registered.stderr || '').split('\n').filter(Boolean).slice(-1)[0] ?? ''}`)
+      await finishConnect()
+      return
     }
 
     const archive = await packBundle()
@@ -1553,7 +1727,6 @@ function createLink(ctx, config) {
     note('复核连接', state?.status === 'online' || state?.status === 'degraded', `${state?.status ?? 'unknown'}${state?.latencyMs ? ` · ${state.latencyMs}ms` : ''}`)
     return { peer: peer.id, name: peer.name, host: peer.host, steps }
   }
-
   // ---------------------------------------------------------------- lifecycle
 
   let loop = null
