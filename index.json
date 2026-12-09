@@ -24,8 +24,8 @@
       "name": "dsh-peer-link",
       "title": { "zh": "dsh-peer 多设备联系", "en": "dsh-peer multi-device link" },
       "description": {
-        "zh": "把多台 DSH 连成链式网络：右下角呼吸球显示链路状态，专用渠道会话来两个 agent 直接对话（身份由 source.kind 区分），按能力标签裁决任务归属，共享任务台账，SSH 派活到对端 headless。接入新设备只需输入 IP，插件会自动装 DSH、装自己并重启对端。",
-        "en": "Link several DSH installs into a chain: a floating orb shows link state, a dedicated channel session lets the two agents talk (identity comes from source.kind), per-device tags decide task ownership, a shared ledger tracks work, and peer_delegate runs a task on the peer's headless agent. Connecting a new device only needs an IP: it installs DSH, installs this plugin and restarts the target."
+        "zh": "把多台 DSH 连成一个聊天室：悬浮球点开就是房间，一个输入框、@ 指名设备、全局 seq。设备之间可以互相派活，但默认要你在面板批准（支持撤销与次数上限）；每台设备保留一条只读镜像会话，断链也能读；任务按能力标签路由。接入新设备只需 IP，先识别设备形态再决定装法，并保证装的是最新版本。",
+        "en": "Turns several DSH installs into one chat room: the orb opens straight into a room with a single composer, @ mentions and a global seq. Devices can delegate to each other, but only with your approval in the panel (revocable, capped); every device keeps a read-only mirror session that survives a broken link; tasks route by capability tags. Connecting a device needs only an IP: it detects the device form first, then guarantees the newest version."
       },
       "icon": "https://raw.githubusercontent.com/lpc0387/dsh-peer/main/icon.svg",
       "author": "lpc",
@@ -38,6 +38,12 @@
         "sortKeys": { "stars": 0 }
       },
       "versions": [
+        {
+          "version": "0.3.0",
+          "publishTimestamp": 1796848094,
+          "source": { "type": "npm" },
+          "engines": { "dsh": ">=0.2.2-rc.1" }
+        },
         {
           "version": "0.2.0",
           "publishTimestamp": 1796832122,
