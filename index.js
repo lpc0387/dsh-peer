@@ -458,6 +458,22 @@ function createLink(ctx, config) {
 
   // ---------------------------------------------------------------- snapshot
 
+  /** Seats the hub knows about; a spoke reads the same file over SSH. */
+  async function pullSeats() {
+    if (!roomEnabled) return []
+    if (isHub) return hubRoom.seats()
+    try {
+      const peer = hubPeer()
+      const result = await sshExec(peer, 'cat "$HOME/.dsh-peer/room/seats.json" 2>/dev/null', { timeoutMs: 12_000 })
+      if (!result.ok || !result.stdout.trim()) return roomCache.seats ?? []
+      const rows = JSON.parse(result.stdout)
+      roomCache.seats = Array.isArray(rows) ? rows : []
+      return roomCache.seats
+    } catch {
+      return roomCache.seats ?? []
+    }
+  }
+
   /** What the panel renders for the room. */
   function roomSnapshot() {
     if (!roomEnabled) return null
@@ -472,6 +488,7 @@ function createLink(ctx, config) {
         messages: rows.slice(-40),
         pending: rows.filter((row) => row.kind_of_message === 'approval' && row.approval?.status === 'awaiting'),
         grants: hubRoom.grantState().filter((row) => row.state === 'active'),
+        seats: hubRoom.seats(),
       }
     }
     return {
@@ -483,6 +500,7 @@ function createLink(ctx, config) {
       messages: roomCache.messages.slice(-40),
       pending: roomCache.pending,
       grants: [],
+      seats: roomCache.seats ?? [],
     }
   }
 
@@ -697,7 +715,7 @@ function createLink(ctx, config) {
   let saidHello = 0
   const cursorFile = path.join(mailboxDir, 'room-cursor.json')
   const roomCacheFile = path.join(mailboxDir, 'room-cache.jsonl')
-  const roomCache = { seq: 0, messages: [], pending: [] }
+  const roomCache = { seq: 0, messages: [], pending: [], seats: [] }
 
   /** Load the durable room mirror written by earlier pulls. */
   function loadRoomCache() {
@@ -2076,6 +2094,8 @@ function createLink(ctx, config) {
         ctx.logger?.warn?.(`dsh-peer: 顺序投递失败：${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    // The roster of the room is refreshed on the same slow cadence as the probe.
+    if (roomEnabled) { try { await pullSeats() } catch { /* best effort */ } }
   }
 
   return {

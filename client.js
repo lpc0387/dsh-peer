@@ -51,6 +51,29 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Devices = configured SSH peers + room seats that are not configured as peers.
+     * A seat can speak in the room through the hub even when this device has no direct
+     * SSH link to it, so it still belongs in the roster and the @ picker.
+     */
+    function deviceList(state) {
+      const peers = state?.peers ?? []
+      const seats = state?.room?.seats ?? []
+      const known = new Set(peers.map((peer) => peer.id))
+      const extra = seats
+        .filter((seat) => seat?.seat && !known.has(seat.seat) && seat.seat !== state?.room?.seat)
+        .map((seat) => ({
+          id: seat.seat,
+          name: seat.name ?? seat.seat,
+          host: 'via hub',
+          status: seat.online === false ? 'offline' : 'online',
+          latencyMs: null,
+          openTasks: 0,
+          viaHub: true,
+        }))
+      return [...peers, ...extra]
+    }
+
     function useLink() {
       const [state, setState] = useState(null)
       const [error, setError] = useState(null)
@@ -187,7 +210,7 @@ window.__ModuleLoader__.load({
     function RoomBody(props) {
       const { state, busy, act, error } = props
       const room = state?.room
-      const peers = state?.peers ?? []
+      const peers = deviceList(state)
       const messages = room?.messages ?? []
       const pending = room?.pending ?? []
       const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
@@ -424,7 +447,7 @@ window.__ModuleLoader__.load({
       const [host, setHost] = useState('')
       const [user, setUser] = useState('root')
       const [log, setLog] = useState(null)
-      const peers = state?.peers ?? []
+      const peers = deviceList(state)
       const routes = state?.routes ?? []
       const recent = state?.tasks?.recent ?? []
       return h('div', { style: { overflowY: 'auto', padding: '6px 12px 12px', flex: '1 1 auto', minHeight: 0 } },
@@ -468,7 +491,7 @@ window.__ModuleLoader__.load({
     function Panel(props) {
       const { state, busy, act, error, onProbe, onClose } = props
       const [view, setView] = useState('room')
-      const peers = state?.peers ?? []
+      const peers = deviceList(state)
       const room = state?.room
       const overall = state?.overall ?? 'unknown'
       const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
@@ -524,7 +547,7 @@ window.__ModuleLoader__.load({
         return () => globalThis.removeEventListener('keydown', onKey)
       }, [open])
 
-      const peers = state?.peers ?? []
+      const peers = deviceList(state)
       const overall = error ? 'offline' : (state?.overall ?? 'unknown')
       const coreColor = COLOR[overall] ?? COLOR.unknown
       const dots = useMemo(() => {

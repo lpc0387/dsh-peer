@@ -122,6 +122,7 @@ if (!(say.status === 200 && Number(say.json?.seq) >= 1)) console.log('   say ->'
 
 const after = await call(hubRoutes.find((route) => route.path.endsWith('/state')), 'GET')
 check('the written row shows up in the hub state', (after.json?.room?.messages ?? []).some((row) => row.text === 'hello room'))
+check('the hub state carries the seat directory', (after.json?.room?.seats ?? []).some((seat) => seat.seat === 'seat-hub'))
 
 let failed = 0
 for (const [name, ok] of checks) {

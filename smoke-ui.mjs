@@ -54,6 +54,12 @@ const state = {
   mailbox: { outbox: 1, channelSessionId: 'session-peer-channel', dialled: false },
   room: {
     seat: 'seat-a', human: 'lpc', hub: false, hubPeer: 'seat-hub', seq: 3, grants: [],
+    // A room seat with no direct SSH link must still appear as a device.
+    seats: [
+      { seat: 'seat-a', name: '工作机', online: true },
+      { seat: 'seat-hub', name: '机房服务器', online: true },
+      { seat: 'seat-b', name: '测试机', online: true },
+    ],
     messages: [
       { seq: 1, at: '2026-12-10T02:10:00.000Z', from: { kind: 'human', human: 'lpc', seat: 'seat-a' }, to: ['seat-hub'], kind_of_message: 'chat', text: '@机房服务器 把 nginx 续期' },
       { seq: 2, at: '2026-12-10T02:10:30.000Z', from: { kind: 'device', seat: 'seat-hub' }, to: ['seat-a'], kind_of_message: 'reply', text: '已 reload，证书 2027-03 到期' },
@@ -88,7 +94,9 @@ const checks = [
   ['target options carry the seat', text.includes('机房服务器')],
   ['send button', text.includes('发送')],
   ['local device offered as a target', text.includes('工作机（本机）')],
-  ['@all shows the honest wake count', text.includes('唤醒 1 台')],
+  ['room-only seat appears as a device', text.includes('测试机')],
+  ['room-only seat is offered as a target', tree.attrs.some((attrs) => attrs.value === 'seat-b')],
+  ['@all shows the honest wake count', text.includes('唤醒 2 台')],
   ['footnote', text.includes('身份由通道决定')],
 ]
 
