@@ -134,3 +134,23 @@ node smoke-ui.mjs .       # 面板/角标：真实客户端代码 + 合成状态
 
 包身份有四处必须一致：目录名、`package.json` 的 `name`、profile 的 `bundles` 列表、以及**包内自带的 `cordis.patch.yml`**（它也会插一行）。
 少改一处就会表现为"文件都对、页面就是起不来"。
+
+### 面板报 `isHub is not defined`
+
+房间状态的 `const`（`isHub`/`hubRoom`/`roomEnabled`）必须声明在**读它的 snapshot 之前**，而且要在 `mailboxDir` 之后。
+插错位置就是运行时 `ReferenceError`，而 `node --check` 查不出来——单元测试（`smoke.mjs` 会真的执行一次 snapshot）才能抓到。
+
+### 插件装上了但启动没反应（`start.stamp` 不更新）
+
+先看 `dsh-web.log` 有没有 `failed to import ... room.js`。
+`package.json` 的 `files` 数组漏了文件时，打包/拷贝就会少文件，插件 import 失败、整行没激活，面板表现为 `/peer/api/state` 回 **404**（而不是 401）。
+`dsh-peer` 曾漏过 `room.js`，现在 `deploy-hub.ps1` 会一次拷 7 个文件并在远端 `node --check`。
+
+### 审批卡点了批准，但对方没收到
+
+`request_delegate` 是阻塞工具：DSH 重启会终结那次等待。因此批准动作在 hub 侧**自己补发 `delegate` 并扣一次 use**，不再依赖原调用。
+若仍然没收到，按顺序查：`room.jsonl` 里 `approval.status` 是否 `approved` → `grants.jsonl` 是否多了一条 `uses=1` → `room.jsonl` 是否补了一条 `delegate` 行。
+
+### hub 上 `request_delegate` 报 `未配置 room.hubPeer`
+
+旧版本在 hub 上也走 SSH 投递。现在 hub 本地写审批行、本地等待；只有 spoke 才需要 `room.hubPeer`。
