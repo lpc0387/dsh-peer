@@ -1,4 +1,4 @@
-﻿![dsh-peer](docs/banner.svg)
+![dsh-peer](docs/banner.svg)
 
 <h1 align="center">dsh-peer</h1>
 

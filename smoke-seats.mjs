@@ -1,4 +1,4 @@
-﻿// Live check: a spoke reads the hub's seat directory over the same SSH path the room
+// Live check: a spoke reads the hub's seat directory over the same SSH path the room
 // uses. This is what makes a room-only device visible in the panel.
 import fs from 'node:fs'
 import os from 'node:os'
