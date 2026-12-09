@@ -108,3 +108,29 @@ node smoke-ui.mjs .       # 面板/角标：真实客户端代码 + 合成状态
 
 `smoke-ui.mjs` 用桩 React 渲染真实的 `Panel` / `Badge`，断言人到底看到什么：
 设备行、延迟、离线原因、链路串、归属规则、台账本地化状态、接入表单、角标有无、空状态文案。
+
+## 房间（room）专属
+
+### 中文到了对端变成 `?`
+
+不是房间的问题，是**写测试脚本时用了 ASCII 编码**：`Set-Content -Encoding ASCII` 会把中文直接变成 `?`，之后无论怎么传都是问号。
+含非 ASCII 的脚本一律用 `write` 工具写（UTF-8，LF 结尾）；shell 里的 heredoc 遇到 CRLF 还会报 `EOF is not defined`。
+
+### 两个 agent 开始互刷消息
+
+旧版本把"设备回话"也当成唤醒条件，于是 A 回 B、B 回 A，几条就烧掉好几个回合。
+现在规则是：**只有人的消息、或显式 `delegate`/`task` 才唤醒**；设备的 `chat`/`reply` 只写镜像、不花回合。自己发的消息也不会回声唤醒自己。
+
+### 批准了但 grant 没生效
+
+先看文件位置：grant 在 **`~/.dsh-peer/room/grants.jsonl`**（房间目录里），不是 `~/.dsh-peer/grants.jsonl`。
+审批行状态在 `room.jsonl` 的 `approval.status`；投递记录在 `room/delivery.jsonl`。
+
+### 房间 seq 跳号或回退
+
+`seq` 由 hub 单写者分配，进程内会缓存当前 seq。**手工截断 `room.jsonl` 后必须重启 hub**，否则它会从缓存继续编号。
+
+### 插件改名后页面报 `loaded without registering`
+
+包身份有四处必须一致：目录名、`package.json` 的 `name`、profile 的 `bundles` 列表、以及**包内自带的 `cordis.patch.yml`**（它也会插一行）。
+少改一处就会表现为"文件都对、页面就是起不来"。
