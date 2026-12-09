@@ -535,9 +535,12 @@ function createLink(ctx, config) {
         open: records.filter((record) => record.status !== 'done').length,
       },
       mailbox: {
-        outbox: (await readOutbox(200)).length,
+        // Only a dialled Host has answers waiting for an upstream; on a dialling
+        // Host its own outbox is noise and must not light the badge.
+        outbox: heartbeat ? (await readOutbox(500)).length : 0,
         channelSessionId,
         fanout: [...channelHandles.keys()],
+        dialled: Boolean(heartbeat),
       },
       ledgerPath,
       updatedAt: new Date().toISOString(),
@@ -684,6 +687,7 @@ function createLink(ctx, config) {
     // `get()` can answer a row without a live Agent; only a handle drives a turn.
     if (live?.agent) return live
     await clearStaleLock()
+    let resumeFailure = null
     try {
       // The resume option is `resumeSessionId`, not `sessionId`.
       const resumed = await registry.resume({
@@ -697,7 +701,8 @@ function createLink(ctx, config) {
       }
       void stamp('resume.stamp', 'resume returned no usable agent')
     } catch (error) {
-      void stamp('resume.stamp', error instanceof Error ? error.message : String(error))
+      resumeFailure = error instanceof Error ? error.message : String(error)
+      void stamp('resume.stamp', resumeFailure)
     }
     // `meta.cwd` decides which workspace bucket the session lives in. Without it
     // the store files the session under `_no-cwd`, which the page cannot open by
@@ -708,14 +713,20 @@ function createLink(ctx, config) {
     try {
       created = await registry.create(options)
     } catch (error) {
-      // A stored session that cannot resume and cannot be recreated would wedge
-      // the channel forever. Replacing it is only safe when nothing still owns the
-      // id: deleting a session whose Agent is live leaves the store claiming
-      // "already exists" while the write lock is still held, which wedges harder.
-      if (/already exists/i.test(String(error?.message ?? ''))) {
-        const stillOwned = channelHandles.get(channelSessionId)?.agent ?? registry.get(channelSessionId)?.agent
-        if (stillOwned) {
-          throw new Error(`渠道会话 ${channelSessionId} 仍被一个活动 Agent 占用，需要重启 DSH 才能重建（不要手删会话目录）`)
+      const text = String(error?.message ?? '')
+      // Two different failures need opposite handling:
+      //  - a validation/corrupt error means the store cannot use the file, so replacing
+      //    it is the only way back;
+      //  - "already owned" means a live handle still holds the id, and deleting the
+      //    directory then wedges the channel in "already exists + lock held" until a
+      //    restart. Never delete in that case.
+      if (/already owned|active write handle/i.test(text)) {
+        throw new Error(`渠道会话 ${channelSessionId} 的写入锁仍被占用，需要重启 DSH 才能重建`)
+      }
+      if (/already exists/i.test(text)) {
+        const corrupt = /failed validation|corrupt|lacks an identified/i.test(resumeFailure ?? '')
+        if (!corrupt) {
+          throw new Error(`渠道会话 ${channelSessionId} 已存在但无法恢复（${resumeFailure ?? text}），需要重启 DSH 才能重建`)
         }
         void stamp('channel.stamp', `replacing corrupt ${channelSessionId}`)
         await removeStoredChannel()
@@ -893,6 +904,14 @@ function createLink(ctx, config) {
     if (delivered > 0) {
       await mkdir(mailboxDir, { recursive: true })
       await writeFile(seenFile, JSON.stringify([...seen].slice(-500)), 'utf8')
+      // The peer's outbox holds the answers this device just took. Archive then
+      // truncate it, so its unread badge reflects what is still waiting rather
+      // than every answer ever sent.
+      await sshExec(peer, [
+        'mkdir -p "$HOME/.dsh-peer"',
+        'test -f "$HOME/.dsh-peer/outbox.jsonl" && cat "$HOME/.dsh-peer/outbox.jsonl" >> "$HOME/.dsh-peer/outbox.delivered.jsonl"',
+        ': > "$HOME/.dsh-peer/outbox.jsonl"',
+      ].join('; '), { timeoutMs: 15_000 })
     }
     return delivered
   }

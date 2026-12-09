@@ -22,5 +22,8 @@ jobs:
       - name: client half (registers into shell.overlay)
         run: node smoke-client.mjs .
 
+      - name: panel and badge (real client code, synthetic state)
+        run: node smoke-ui.mjs .
+
       - name: market index is still valid
         run: node scripts/check-index.mjs

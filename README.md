@@ -215,18 +215,11 @@ flowchart LR
 
 ## 🩺 故障排查
 
-真实踩过的坑，症状直接可搜：
+出问题先看 **[docs/troubleshooting.md](docs/troubleshooting.md)**：那里是这个项目**真实踩过**的每一个坑
+（症状 → 根因 → 修法），包括 `lacks an identified message`、`already owned by an active write handle`、
+`MISSING_CREDENTIAL`、`output` 契约差异，以及 `~/.dsh-peer/*.stamp` 现场诊断入口。
 
-| 症状 | 原因 | 修法 |
-|---|---|---|
-| `tool "peer_x" must declare output { schema, render }` | dsh 0.2.2-**rc.1** 强制要求 `output`，rc.5 可省略 | 声明 `output: { schema, render }` |
-| 页面报 `session/not-found` | 建会话时没给 `meta.cwd`，落在 `sessions/_no-cwd/` | `create({ meta: { cwd } })` |
-| 回合 `turn/end error`，没有模型请求 | `agentDefaultModel` 取值方式不对 | 用 `currentSelection()` |
-| `session "x" already exists` 但恢复不成功 | 恢复参数名是 `resumeSessionId`，写成 `sessionId` 永远找不到 | 改参数名 |
-| `already owned by an active write handle` | 崩溃/重启留下陈旧 `session.lock` | 恢复前删锁 |
-| `stored session "x" failed validation: event at seq N lacks an identified message` | 早期失败回合留下坏事件，会话无法恢复也无法重建 | 删掉该会话重建（插件已自愈） |
-| 球在、工具却没有 | 见第一条：注册被 `output` 校验拦掉，异常被吞 | 修 `output`，并把契约写进冒烟测试 |
-| 改了代码不生效 | HMR 只重放配置，不重新 import 模块 | 重启 DSH |
+一句话版：**改了 Host 半边必须重启 DSH**；**不要手删正在使用的会话目录**。
 
 ## ❓ FAQ
 
@@ -287,10 +280,18 @@ and *how do the two agents talk?*
 Transport is deliberately boring: **SSH 22 plus a file mailbox under `~/.dsh-peer/`**.
 No extra listening port, no cookie dance with the peer's browser auth, no protocol to invent.
 
+## ✅ 验证 / Verification
+
 ```bash
-node install.mjs --home ~/.dsh --profile desktop   # register bundle + write AGENTS.md awareness
-node smoke.mjs .                                    # host half: routes, 10 tools, output contract, routing
-node smoke-client.mjs .                             # client half: registers into shell.overlay
+node install.mjs --home ~/.dsh --profile desktop   # 登记 bundle + 写入 AGENTS.md 认知说明（幂等）
+node smoke.mjs .                                    # Host 半边：两条路由、10 个工具、output 契约、归属裁决
+node smoke-client.mjs .                             # Client 半边：注册到 shell.overlay
+node smoke-ui.mjs .                                 # 面板与角标：真实客户端代码 + 合成状态，14 条断言
+node scripts/check-index.mjs                        # 插件索引符合 format 1 并通过 DSH 校验器
 ```
+
+`smoke-ui.mjs` 不启动浏览器、不连 Host：它用桩 React 渲染真实的 `Panel` / `Badge`，断言人到底看到什么
+（设备行、延迟、离线原因、链路串、归属规则、台账本地化状态、接入表单、角标有无、空状态文案）。
+这三条冒烟测试与索引校验都在 CI 里跑。
 
 MIT licensed. Tested against DSH `0.2.2-rc.1` and `0.2.2-rc.5` on Windows and Linux.
