@@ -669,6 +669,55 @@ function createLink(ctx, config) {
   // "$HOME/.dsh-peer/...", so the reader must key off the process home rather
   // than DSH_HOME (an isolated home would otherwise never see the message).
   const mailboxDir = path.join(os.homedir(), '.dsh-peer')
+
+  // ---------------------------------------------------------------- room state
+
+  /**
+   * One shared chat room. The hub is the only writer of `room.jsonl` (global seq);
+   * every other seat pushes a `room-*` envelope into the hub's inbox and pulls the
+   * room tail over SSH. That keeps the proven mailbox transport and adds one
+   * authoritative transcript on top of it.
+   *
+   * Declared before anything that reads it, and after `mailboxDir`.
+   */
+  const roomEnabled = config.room?.enabled !== false
+  const seatId = String(config.room?.seat ?? config.seat ?? self.name)
+  const humanId = String(config.room?.human ?? 'lpc')
+  const hubPeerId = String(config.room?.hubPeer ?? '')
+  const isHub = String(config.role ?? 'local') === 'hub'
+  const roomDir = path.join(mailboxDir, 'room')
+  const hubRoom = isHub ? createRoom(roomDir, { seat: seatId, human: humanId }) : null
+  if (hubRoom) {
+    // Seed the directory so mentions can resolve: this seat plus anything configured.
+    hubRoom.upsertSeat({ seat: seatId, name: config.room?.name ?? self.name, tags: self.tags, online: true, lastSeen: new Date().toISOString() })
+    for (const seat of Array.isArray(config.room?.seats) ? config.room.seats : []) {
+      if (seat?.seat) hubRoom.upsertSeat({ ...seat, humans: [humanId] })
+    }
+  }
+  let saidHello = 0
+  const cursorFile = path.join(mailboxDir, 'room-cursor.json')
+  const roomCacheFile = path.join(mailboxDir, 'room-cache.jsonl')
+  const roomCache = { seq: 0, messages: [], pending: [] }
+
+  /** Load the durable room mirror written by earlier pulls. */
+  function loadRoomCache() {
+    try {
+      const text = readFileSync(roomCacheFile, 'utf8')
+      const rows = []
+      for (const line of text.split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        try { rows.push(JSON.parse(trimmed)) } catch { /* torn line */ }
+      }
+      rows.sort((left, right) => Number(left.seq) - Number(right.seq))
+      roomCache.messages = rows.slice(-200)
+      roomCache.pending = roomCache.messages.filter((row) => row.kind_of_message === 'approval' && row.approval?.status === 'awaiting')
+      roomCache.seq = rows.length > 0 ? Number(rows[rows.length - 1].seq) : 0
+    } catch {
+      // First boot: nothing mirrored yet.
+    }
+  }
+  if (roomEnabled && !isHub) loadRoomCache()
   const inboxFile = path.join(mailboxDir, 'inbox.jsonl')
   const outboxFile = path.join(mailboxDir, 'outbox.jsonl')
   const seenFile = path.join(mailboxDir, 'seen.json')
@@ -1092,52 +1141,7 @@ function createLink(ctx, config) {
   }
 
   // ---------------------------------------------------------------- room
-
-  /**
-   * One shared chat room. The hub is the only writer of `room.jsonl` (global seq);
-   * every other seat pushes a `room-*` envelope into the hub's inbox and pulls the
-   * room tail over SSH. That keeps the proven mailbox transport and adds one
-   * authoritative transcript on top of it.
-   */
-  const roomEnabled = config.room?.enabled !== false
-  const seatId = String(config.room?.seat ?? config.seat ?? self.name)
-  const humanId = String(config.room?.human ?? 'lpc')
-  const hubPeerId = String(config.room?.hubPeer ?? '')
-  const isHub = String(config.role ?? 'local') === 'hub'
-  // HOME-based, like the rest of the mailbox, so both ends address the same file.
-  const roomDir = path.join(mailboxDir, 'room')
-  const hubRoom = isHub ? createRoom(roomDir, { seat: seatId, human: humanId }) : null
-  if (hubRoom) {
-    // Seed the directory so mentions can resolve: this seat plus anything configured.
-    hubRoom.upsertSeat({ seat: seatId, name: config.room?.name ?? self.name, tags: self.tags, online: true, lastSeen: new Date().toISOString() })
-    for (const seat of Array.isArray(config.room?.seats) ? config.room.seats : []) {
-      if (seat?.seat) hubRoom.upsertSeat({ ...seat, humans: [humanId] })
-    }
-  }
-  let saidHello = 0
-  const cursorFile = path.join(mailboxDir, 'room-cursor.json')
-  const roomCacheFile = path.join(mailboxDir, 'room-cache.jsonl')
-  const roomCache = { seq: 0, messages: [], pending: [] }
-
-  /** Load the durable room mirror written by earlier pulls. */
-  function loadRoomCache() {
-    try {
-      const text = readFileSync(roomCacheFile, 'utf8')
-      const rows = []
-      for (const line of text.split('\n')) {
-        const trimmed = line.trim()
-        if (!trimmed) continue
-        try { rows.push(JSON.parse(trimmed)) } catch { /* torn line */ }
-      }
-      rows.sort((left, right) => Number(left.seq) - Number(right.seq))
-      roomCache.messages = rows.slice(-200)
-      roomCache.pending = roomCache.messages.filter((row) => row.kind_of_message === 'approval' && row.approval?.status === 'awaiting')
-      roomCache.seq = rows.length > 0 ? Number(rows[rows.length - 1].seq) : 0
-    } catch {
-      // First boot: nothing mirrored yet.
-    }
-  }
-  if (roomEnabled && !isHub) loadRoomCache()
+  // (state declared above, next to the snapshot that reads it)
 
   function hubPeer() {
     const peer = peers.find((candidate) => candidate.id === hubPeerId)
@@ -1451,7 +1455,19 @@ function createLink(ctx, config) {
       decidedBy: `human:${humanId}`,
       approvalSeq: seq,
     })
-    return { seq, status: 'approved', grant }
+    // Approving must not depend on the asking turn still being alive: a restart kills
+    // the blocked tool call, so the hub issues the delegation itself and consumes the
+    // use here. The target is woken by this row; the asker is woken by the reply.
+    const delegation = hubRoom.append({
+      from: { kind: 'device', seat: row.from?.seat },
+      to: [row.approval.target],
+      kind_of_message: 'delegate',
+      text: row.approval.text || row.approval.reason || '',
+      ...(row.thread ?? row.approval.thread ? { thread: row.thread ?? row.approval.thread } : {}),
+      hop: 1,
+    })
+    hubRoom.useGrant(grant)
+    return { seq, status: 'approved', grant, delegationSeq: delegation.seq }
   }
 
   /** Hub side: drain one `room-*` envelope that a seat pushed into the inbox. */
