@@ -92,6 +92,12 @@ const checks = [
   ['footnote', text.includes('身份由通道决定')],
 ]
 
+const joined = tree.text.join('|')
+checks.push(['approval card sits inside the timeline, after older rows',
+  joined.indexOf('待你批准') > joined.indexOf('已 reload') && joined.indexOf('已 reload') >= 0])
+checks.push(['timeline container is scrollable',
+  tree.attrs.some((attrs) => typeof attrs.onScroll === 'function')])
+
 const badge = walk(Badge({ count: 2 }))
 checks.push(['badge shows count', badge.text.includes('2')])
 checks.push(['badge hidden at zero', walk(Badge({ count: 0 })).text.length === 0])

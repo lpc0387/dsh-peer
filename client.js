@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useMemo, useState } = React
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
 
     const STATE_URL = 'peer/api/state'
     const ACTION_URL = 'peer/api/action'
@@ -171,6 +171,37 @@ window.__ModuleLoader__.load({
       // A broadcast never wakes the sender's own seat, so the honest cost is one less.
       const wakeCount = Math.max(0, onlineCount - 1)
 
+      // Approvals are room rows too: they belong at their seq position in the flow,
+      // not pinned above it, so the whole transcript scrolls as one thing.
+      const timeline = useMemo(() => {
+        const rows = [
+          ...messages.filter((row) => row.kind_of_message !== 'grant' && row.kind_of_message !== 'approval'),
+          ...pending,
+        ]
+        return rows.sort((left, right) => Number(left.seq) - Number(right.seq))
+      }, [messages, pending])
+
+      const scrollRef = useRef(null)
+      const pinned = useRef(true)
+
+      // Opening the panel lands on the newest message.
+      useEffect(() => {
+        const element = scrollRef.current
+        if (element) element.scrollTop = element.scrollHeight
+      }, [])
+
+      // Stay at the bottom while new rows arrive, unless the person scrolled up to read.
+      useEffect(() => {
+        const element = scrollRef.current
+        if (element && pinned.current) element.scrollTop = element.scrollHeight
+      }, [timeline.length])
+
+      const onScroll = () => {
+        const element = scrollRef.current
+        if (!element) return
+        pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80
+      }
+
       useEffect(() => {
         if (messages.length === 0) return
         const max = Number(messages[messages.length - 1].seq) || 0
@@ -199,15 +230,20 @@ window.__ModuleLoader__.load({
       }, [peers, wakeCount])
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } },
-        h('div', { className: 'dsh-peer-room', style: { flex: '1 1 auto', overflowY: 'auto', padding: '8px 12px 4px', minHeight: 120 } },
+        h('div', {
+          className: 'dsh-peer-room',
+          ref: scrollRef,
+          onScroll,
+          style: { flex: '1 1 auto', overflowY: 'auto', padding: '8px 12px 4px', minHeight: 120 },
+        },
           !room && h('div', { style: { fontSize: 12, opacity: 0.7, paddingTop: 10 } }, '房间未启用（配置 room.enabled）'),
           room && room.hub === false && !room.hubPeer && h('div', { style: { fontSize: 12, opacity: 0.8, paddingTop: 10 } }, '未配置 room.hubPeer，无法连接房间'),
-          pending.map((row) => h(PendingCard, { key: `p-${row.seq}`, row, busy, onDecide: decide })),
-          messages.length === 0 && room
+          timeline.length === 0 && room
             ? h('div', { style: { fontSize: 12, opacity: 0.65, paddingTop: 10 } }, room.hub ? '房间还没有消息。说一句试试，或 @某台设备。' : '还没有收到房间消息。')
             : null,
-          messages.filter((row) => row.kind_of_message !== 'grant' && row.kind_of_message !== 'approval')
-            .map((row) => h(Bubble, { key: row.seq, row, mine: row.from?.seat === room?.seat, human: room?.human })),
+          timeline.map((row) => (row.kind_of_message === 'approval'
+            ? h(PendingCard, { key: `p-${row.seq}`, row, busy, onDecide: decide })
+            : h(Bubble, { key: row.seq, row, mine: row.from?.seat === room?.seat, human: room?.human }))),
           error && h('div', { style: { fontSize: 11, color: '#f87171', paddingTop: 6 } }, `状态读取失败：${error}`),
         ),
         h('div', {
