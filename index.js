@@ -888,7 +888,7 @@ function createLink(ctx, config) {
    * (or another plugin) therefore never has to guess from the text whether the
    * person interrupted or the link spoke.
    */
-  async function injectLocal({ sessionId, text, from, source: sourceOverride }) {
+  async function injectLocal({ sessionId, text, from, source: sourceOverride, wake = true }) {
     const registry = agentsService()
     if (!registry) throw new Error('这台设备没有 agents 服务')
     // The channel owns its own session by default: it is created (or resumed) on
@@ -901,12 +901,17 @@ function createLink(ctx, config) {
     // A message without an id is written un-identified, and the Host then refuses
     // to reload the session ("event at seq N lacks an identified message"), which
     // corrupts the whole channel. Mirror the shape the prompt controller uses.
-    await agent.followup({
+    const message = {
       id: randomUUID(),
       role: 'user',
       content,
       source,
-    })
+    }
+    if (wake) await agent.followup(message)
+    // `inject` lands the text in the conversation without starting a turn: that is how
+    // a reconnect digest reaches the agent without spending a model call.
+    else if (typeof agent.inject === 'function') agent.inject(message)
+    else await agent.followup(message)
     return { sessionId: channelSessionId, delivered: true }
   }
 
@@ -1170,12 +1175,35 @@ function createLink(ctx, config) {
       // No mirror yet.
     }
     const cacheLines = []
+    // Reconnect rule: after a long gap the room is NOT replayed message by message.
+    // One quiet digest goes into the conversation (no turn), and the next message
+    // that actually addresses this seat is what wakes it.
+    const unreached = rows.filter((row) => {
+      const seq = Number(row.seq) || 0
+      return seq > cursor && addressedTo(row, seatId) && row.from?.seat !== seatId
+        && row.kind_of_message !== 'grant' && row.kind_of_message !== 'refused' && row.kind_of_message !== 'approval'
+    })
+    const gap = unreached.length > 8
+    if (gap) {
+      const first = unreached[0]
+      const last = unreached[unreached.length - 1]
+      try {
+        await injectLocal({
+          text: `[房间补记] 你离线期间房间有 ${unreached.length} 条与你相关的消息（seq ${first.seq}–${last.seq}）。这次不逐条唤醒；需要细节用 peer_room read 补读。`,
+          sessionId: null,
+          from: 'room',
+          wake: false,
+          source: { kind: 'system', via: 'room-digest' },
+        })
+      } catch { /* digest is best effort */ }
+    }
     for (const row of rows) {
       const seq = Number(row.seq) || 0
       if (!seq || !hasRecipients(row)) continue
       if (!known.has(seq)) cacheLines.push(row)
       if (seq <= cursor) continue
       maxSeq = Math.max(maxSeq, seq)
+      if (gap) continue
       if (!addressedTo(row, seatId)) continue
       // Never echo a seat's own utterance back into its own session: that would spend
       // a turn on the message the person just typed in this seat's own panel.
