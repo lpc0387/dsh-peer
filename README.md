@@ -78,9 +78,12 @@
 ## 验证
 
 ```bash
-# 用桩 Context 挂载 Host 半边，跑路由与状态接口，不需要启动 dsh
+# 1. Host 半边：用桩 Context 挂载，跑路由与状态接口，不需要启动 dsh
 node smoke.mjs .
-```
+#    期望：两条路由、五个工具、state.status 200，以及三条归属判断
+#    （部署 → 对端、截图 → 本机、模糊 → 需要用户决定）
 
-输出应包含：两条路由、五个工具、`state.status 200`，以及三条归属判断
-（部署 → 对端、截图 → 本机、模糊 → 需要用户决定）。
+# 2. Client 半边：用桩模块加载器，确认它注册到 shell.overlay
+node smoke-client.mjs .
+#    期望：module id = @local/dsh-peer，slot = shell.overlay，一个注册项
+```
