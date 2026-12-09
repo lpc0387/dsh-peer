@@ -274,7 +274,8 @@ node smoke-ui.mjs .     # 面板渲染
 node smoke-offline.mjs .# 离线摘要规则
 ```
 
-设计决策与实测记录见 **[docs/design.md](docs/design.md)**，测试矩阵与复现方法见 **[docs/testing.md](docs/testing.md)**。
+设计决策与实测记录见 **[docs/design.md](docs/design.md)**，测试矩阵与复现方法见 **[docs/testing.md](docs/testing.md)**；
+发布前必须过的安全红线与审计门见 **[SECURITY.md](SECURITY.md)**。
 
 ## 📄 License
 
