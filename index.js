@@ -16,7 +16,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, stat as statFile, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -398,6 +398,7 @@ function createLink(ctx, config) {
       runtime_.status = result.ms > 900 ? 'degraded' : 'online'
       await mirrorLedger(ledgerPart)
       void pushHeartbeat(peer)
+      void pullOutbox(peer)
       return runtime_
     } finally {
       runtime_.probing = false
@@ -584,6 +585,137 @@ function createLink(ctx, config) {
       text: answer,
       latencyMs: result.ms,
     }
+  }
+
+  // ---------------------------------------------------------------- mailbox
+
+  /**
+   * Talking to a *live* session cannot go over HTTP here: the peer Host's browser
+   * authentication belongs to its own plugin, so a cookie is out of reach. Instead
+   * both sides use a file mailbox inside the Host process: SSH appends a line, the
+   * running plugin drains it and calls `agent.followup()`, which lands in the
+   * conversation as a user message — visible to the person watching that GUI.
+   */
+  const inboxFile = path.join(dshHome(), 'peer', 'inbox.jsonl')
+  const outboxFile = path.join(dshHome(), 'peer', 'outbox.jsonl')
+  const seenFile = path.join(dshHome(), 'peer', 'seen.json')
+
+  function agentsService() {
+    try { return ctx.get('agents') } catch { return undefined }
+  }
+
+  /** Newest sessions on this Host, so a message can name its target. */
+  async function recentSessions(limit = 8) {
+    const root = path.join(dshHome(), 'sessions')
+    const found = []
+    let workspaces = []
+    try { workspaces = await readdir(root) } catch { return found }
+    for (const workspace of workspaces) {
+      let entries = []
+      try { entries = await readdir(path.join(root, workspace)) } catch { continue }
+      for (const entry of entries) {
+        const dir = path.join(root, workspace, entry)
+        let stat
+        try { stat = await statFile(path.join(dir, 'session.lock')) } catch {
+          try { stat = await statFile(dir) } catch { continue }
+        }
+        found.push({ sessionId: entry, workspace, modified: stat.mtimeMs })
+      }
+    }
+    return found.sort((left, right) => right.modified - left.modified).slice(0, limit)
+  }
+
+  /** Put one message into a live session as a user turn. */
+  async function injectLocal({ sessionId, text, from }) {
+    const registry = agentsService()
+    if (!registry) throw new Error('这台设备没有 agents 服务')
+    let handle = sessionId ? registry.get(sessionId) : undefined
+    if (!handle) {
+      // No explicit target: take the most recent session that is actually live.
+      for (const candidate of await recentSessions(12)) {
+        handle = registry.get(candidate.sessionId)
+        if (handle) break
+      }
+    }
+    if (!handle) throw new Error('没有正在运行的会话可以接收消息')
+    const content = [{ type: 'text', text: from ? `${text}` : text }]
+    try {
+      await handle.agent.followup({ content, source: { kind: 'peer' } })
+    } catch {
+      await handle.agent.followup({ content, source: { kind: 'user' } })
+    }
+    return { sessionId: sessionId ?? null, delivered: true }
+  }
+
+  /** Drain whatever SSH (or a peer) appended to this Host's inbox. */
+  async function drainInbox() {
+    let text = ''
+    try { text = await readFile(inboxFile, 'utf8') } catch { return 0 }
+    const lines = text.split('\n').map((line) => line.trim()).filter(Boolean)
+    if (lines.length === 0) return 0
+    await writeFile(inboxFile, '', 'utf8')
+    let delivered = 0
+    for (const line of lines) {
+      let message
+      try { message = JSON.parse(line) } catch { continue }
+      try {
+        await injectLocal(message)
+        delivered += 1
+      } catch (error) {
+        // Put it back so nothing is lost when no session is live yet.
+        await appendFile(inboxFile, `${line}\n`, 'utf8')
+        ctx.logger?.warn?.(`dsh-peer: 注入失败：${error instanceof Error ? error.message : String(error)}`)
+        break
+      }
+    }
+    return delivered
+  }
+
+  /** Queue a reply for the dialling device, which collects it on its next probe. */
+  async function replyToPeer({ text, sessionId, to }) {
+    const record = { id: `msg-${Date.now().toString(36)}`, at: new Date().toISOString(), text: String(text ?? ''), sessionId: sessionId ?? null, to: to ?? null }
+    await mkdir(path.dirname(outboxFile), { recursive: true })
+    await appendFile(outboxFile, `${JSON.stringify(record)}\n`, 'utf8')
+    return record
+  }
+
+  /** Send one message into a peer's running conversation. */
+  async function sayToPeer({ peer: requested, text, sessionId }) {
+    const target = resolvePeer(requested)
+    if (!String(text ?? '').trim()) throw new Error('消息为空')
+    const record = JSON.stringify({ id: `msg-${Date.now().toString(36)}`, at: new Date().toISOString(), text: String(text), sessionId: sessionId ?? null, from: self.name })
+    const result = await sshExec(target, 'mkdir -p "$HOME/.dsh-peer" && cat >> "$HOME/.dsh-peer/inbox.jsonl"', {
+      stdin: `${record}\n`,
+      timeoutMs: 20_000,
+    })
+    if (!result.ok) throw new Error(`投递失败：${result.stderr.split('\n').filter(Boolean).slice(-1)[0] ?? 'ssh 失败'}`)
+    return { peer: target.id, peerName: target.name, delivered: true }
+  }
+
+  /** Collect the peer's outbox and drop those answers into our own conversation. */
+  async function pullOutbox(peer) {
+    const result = await sshExec(peer, 'cat "$HOME/.dsh-peer/outbox.jsonl" 2>/dev/null', { timeoutMs: 15_000 })
+    if (!result.ok || !result.stdout.trim()) return 0
+    let seen = new Set()
+    try { seen = new Set(JSON.parse(await readFile(seenFile, 'utf8'))) } catch { seen = new Set() }
+    let delivered = 0
+    for (const line of result.stdout.split('\n').map((item) => item.trim()).filter(Boolean)) {
+      let message
+      try { message = JSON.parse(line) } catch { continue }
+      if (!message?.id || seen.has(message.id)) continue
+      try {
+        await injectLocal({ text: `[${peer.name}] ${message.text}`, sessionId: message.sessionId })
+        seen.add(message.id)
+        delivered += 1
+      } catch {
+        break
+      }
+    }
+    if (delivered > 0) {
+      await mkdir(path.dirname(seenFile), { recursive: true })
+      await writeFile(seenFile, JSON.stringify([...seen].slice(-500)), 'utf8')
+    }
+    return delivered
   }
 
   // ---------------------------------------------------------------- connect
@@ -821,6 +953,7 @@ function createLink(ctx, config) {
   // ---------------------------------------------------------------- lifecycle
 
   let loop = null
+  let mailbox = null
   let stopped = false
 
   async function tick() {
@@ -846,15 +979,25 @@ function createLink(ctx, config) {
     delegate,
     connectDevice,
     removePeer,
+    sayToPeer,
+    replyToPeer,
+    injectLocal,
+    recentSessions,
+    drainInbox,
     start() {
       stopped = false
       void tick()
       loop = setInterval(() => { void tick() }, probeIntervalMs)
+      // A conversation should feel prompt, so the inbox is drained often; the
+      // outbox is collected on each probe because it needs a round trip.
+      mailbox = setInterval(() => { void drainInbox() }, 3_000)
     },
     stop() {
       stopped = true
       if (loop) clearInterval(loop)
+      if (mailbox) clearInterval(mailbox)
       loop = null
+      mailbox = null
     },
   }
 }
@@ -933,6 +1076,18 @@ export function apply(ctx, rawConfig) {
             return
           case 'connect':
             sendJson(res, 200, { ok: true, ...(await link.connectDevice(payload)) })
+            return
+          case 'say':
+            sendJson(res, 200, { ok: true, ...(await link.sayToPeer(payload)) })
+            return
+          case 'reply':
+            sendJson(res, 200, { ok: true, ...(await link.replyToPeer(payload)) })
+            return
+          case 'sessions':
+            sendJson(res, 200, { ok: true, sessions: await link.recentSessions(12) })
+            return
+          case 'drain':
+            sendJson(res, 200, { ok: true, delivered: await link.drainInbox() })
             return
           case 'disconnect':
             await link.removePeer(payload.peer)
@@ -1102,11 +1257,63 @@ export function apply(ctx, rawConfig) {
     schema: { type: 'string' },
     render: (_args, value) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
   }
-  for (const definition of toolDefinitions) {
-    if (definition.output === undefined) definition.output = TEXT_OUTPUT
-  }
+  toolDefinitions.push({
+    name: 'peer_say',
+    description: 'Send a message into another device\'s running DSH conversation. It arrives there as a user turn, so the person '
+      + 'watching that GUI and that device\'s agent both see it in the chat. The other agent answers in its own session; when it '
+      + 'uses peer_reply the answer comes back to this device.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['text'],
+      properties: {
+        peer: { type: 'string', description: 'Target device id; required when several are configured.' },
+        text: { type: 'string', description: 'Message text.' },
+        sessionId: { type: 'string', description: 'Optional target session id on that device.' },
+      },
+    },
+    async execute(args) {
+      const result = await link.sayToPeer({ peer: args?.peer, text: args?.text, sessionId: args?.sessionId })
+      return `已投递到 ${result.peerName} 的会话`
+    },
+  })
+
+  toolDefinitions.push({
+    name: 'peer_reply',
+    description: 'Answer the device that dialled this host. The message is queued locally and the dialling device collects it on '
+      + 'its next probe, then shows it in its own conversation as a user turn.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['text'],
+      properties: {
+        text: { type: 'string', description: 'Reply text.' },
+        to: { type: 'string', description: 'Optional device id this reply addresses.' },
+      },
+    },
+    async execute(args) {
+      const record = await link.replyToPeer({ text: args?.text, to: args?.to })
+      return `已排队给上级设备（${record.id}），它下次探测会取走`
+    },
+  })
+
+  toolDefinitions.push({
+    name: 'peer_sessions',
+    description: 'List the newest sessions on this device, so a peer_say target can name one explicitly.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    async execute() {
+      const rows = await link.recentSessions(12)
+      if (rows.length === 0) return '没有会话'
+      return rows.map((row) => `${row.sessionId}  ${row.workspace}  ${new Date(row.modified).toLocaleString('zh-CN')}`).join('\n')
+    },
+  })
 
   try {
+    // Attach the contract last, once every definition exists, whichever order the
+    // pushes above ran in.
+    for (const definition of toolDefinitions) {
+      if (definition.output === undefined) definition.output = TEXT_OUTPUT
+    }
     ctx.effect(() => toolDefinitions.map((definition) => ctx.tools.register(definition)), 'dsh-peer: tools')
   } catch (error) {
     const message = `dsh-peer: 工具注册失败：${error instanceof Error ? error.message : String(error)}`
