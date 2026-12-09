@@ -709,8 +709,14 @@ function createLink(ctx, config) {
       created = await registry.create(options)
     } catch (error) {
       // A stored session that cannot resume and cannot be recreated would wedge
-      // the channel forever, so the plugin is the one writer that replaces it.
+      // the channel forever. Replacing it is only safe when nothing still owns the
+      // id: deleting a session whose Agent is live leaves the store claiming
+      // "already exists" while the write lock is still held, which wedges harder.
       if (/already exists/i.test(String(error?.message ?? ''))) {
+        const stillOwned = channelHandles.get(channelSessionId)?.agent ?? registry.get(channelSessionId)?.agent
+        if (stillOwned) {
+          throw new Error(`渠道会话 ${channelSessionId} 仍被一个活动 Agent 占用，需要重启 DSH 才能重建（不要手删会话目录）`)
+        }
         void stamp('channel.stamp', `replacing corrupt ${channelSessionId}`)
         await removeStoredChannel()
         created = await registry.create(options)
