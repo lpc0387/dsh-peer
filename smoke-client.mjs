@@ -42,7 +42,7 @@ const plugin = entry.factory((request) => {
 })
 
 const hostname = entry.id.split('/').pop()
-if (entry.id !== '@local/dsh-peer') {
+if (entry.id !== 'dsh-peer-link') {
   console.error(`module id must equal the package name, got ${entry.id}`)
   process.exit(1)
 }
@@ -65,7 +65,7 @@ console.log('slot injected   :', injection)
 console.log('registrations   :', registered.map((item) => `${item.options.name}#${item.options.id}`).join(', '))
 console.log('component type  :', typeof registered[0]?.component)
 
-const ok = entry.id === '@local/dsh-peer'
+const ok = entry.id === 'dsh-peer-link'
   && plugin.inject?.includes('slots')
   && injection === 'shell.overlay'
   && registered.length === 1

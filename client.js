@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-peer',
+  id: 'dsh-peer-link',
   factory(require) {
     const React = require('react')
     const h = React.createElement

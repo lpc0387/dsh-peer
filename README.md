@@ -81,8 +81,8 @@
 
 ```bash
 # 方式 A：本地目录链接（开发/自用）
-# package.json: "dependencies": { "@local/dsh-peer": "link:/path/to/dsh-peer" }
-# dsh.profile.bundles 追加 "@local/dsh-peer"
+# package.json: "dependencies": { "dsh-peer-link": "link:/path/to/dsh-peer" }
+# dsh.profile.bundles 追加 "dsh-peer-link"
 
 # 方式 B：让它自己登记 + 写入认知说明（幂等，会先备份 AGENTS.md）
 node install.mjs --home ~/.dsh --profile desktop
@@ -93,7 +93,7 @@ node install.mjs --home ~/.dsh --profile desktop
 ```yaml
 # $DSH_HOME/profiles/<profile>/cordis.patch.yml
 - id: dsh-peer
-  name: "@local/dsh-peer"
+  name: "dsh-peer-link"
   config:
     role: local
     self:

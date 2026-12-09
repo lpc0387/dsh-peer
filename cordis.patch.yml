@@ -2,5 +2,5 @@
 # its own profile patch, so the same bundle works on a desktop and on a web host.
 - insert:
     - id: dsh-peer
-      name: '@local/dsh-peer'
+      name: 'dsh-peer-link'
       config: {}

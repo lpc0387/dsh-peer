@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Registers @local/dsh-peer into an existing DSH profile on this device.
+ * Registers dsh-peer-link into an existing DSH profile on this device.
  *
  * Runs on the peer over SSH, after the bundle has been copied into
- * `<home>/profiles/<profile>/node_modules/@local/dsh-peer`:
+ * `<home>/profiles/<profile>/node_modules/dsh-peer-link`:
  *
  *   node install.mjs --home /root/.dsh --profile web
  *
@@ -15,7 +15,7 @@ import { existsSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const PACKAGE_NAME = '@local/dsh-peer'
+const PACKAGE_NAME = 'dsh-peer-link'
 
 const args = process.argv.slice(2)
 function option(name, fallback) {

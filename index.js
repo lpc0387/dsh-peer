@@ -1045,7 +1045,7 @@ function createLink(ctx, config) {
       || 'web'
     const home = info.home || '/root'
     const remoteBundle = `${home}/.dsh-peer/bundle`
-    const dest = `${home}/.dsh/profiles/${profile}/node_modules/@local/dsh-peer`
+    const dest = `${home}/.dsh/profiles/${profile}/node_modules/dsh-peer-link`
 
     // The profile directory must exist before the bundle lands in it.
     if (!info.profiles.includes(profile)) {
@@ -1067,7 +1067,7 @@ function createLink(ctx, config) {
     note('安装到 profile', true, dest)
 
     if (!info.hasNode) {
-      note('登记到 profile', false, '对端没有 node：请手动把 @local/dsh-peer 加入 profile 的 package.json 与 cordis.patch.yml')
+      note('登记到 profile', false, '对端没有 node：请手动把 dsh-peer-link 加入 profile 的 package.json 与 cordis.patch.yml')
     } else {
       const install = await sshExec(peer, `node ${shellQuote(`${dest}/install.mjs`)} --home ${shellQuote(home)} --profile ${shellQuote(profile)}`, { timeoutMs: 60_000 })
       if (!install.ok) throw new Error(`自动登记失败：${install.stderr.split('\n').filter(Boolean).slice(-1)[0] ?? 'install.mjs 失败'}`)
