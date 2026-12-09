@@ -293,7 +293,9 @@ function createLink(ctx, config) {
       name: self.name,
       tags: self.tags,
       platform: process.platform,
-      peers: peers.map((peer) => ({ id: peer.id, name: peer.name, host: peer.host })),
+      // The receiving device already knows about itself; report only the other
+      // links this device dials, so a chained orb shows real next hops.
+      peers: peers.filter((candidate) => candidate.id !== peer.id).map((candidate) => ({ id: candidate.id, name: candidate.name, host: candidate.host })),
       at: new Date().toISOString(),
     })
     try {
@@ -672,6 +674,24 @@ function createLink(ctx, config) {
     })
   }
 
+  /**
+   * Drop a device added through the connect flow. Devices declared in the profile
+   * patch stay: their owner is the configuration file, not this runtime store.
+   */
+  async function removePeer(id) {
+    const wanted = String(id ?? '').trim()
+    if (!wanted) throw new Error('请指定要断开的设备 id')
+    const list = storedPeers()
+    if (!list.some((peer) => String(peer.id ?? peer.host) === wanted)) {
+      throw new Error(`${wanted} 不在运行时接入列表里：如果它写在 profile 的 cordis.patch.yml 中，请改配置`)
+    }
+    await writeFile(peersFile, `${JSON.stringify(list.filter((peer) => String(peer.id ?? peer.host) !== wanted), null, 2)}\n`, 'utf8')
+    const index = peers.findIndex((peer) => peer.id === wanted)
+    if (index >= 0) peers.splice(index, 1)
+    runtime.delete(wanted)
+    return wanted
+  }
+
   /** The version this device runs, so an auto-installed peer matches it. */
   function installedVersion() {
     try {
@@ -824,6 +844,7 @@ function createLink(ctx, config) {
     upsertTask,
     delegate,
     connectDevice,
+    removePeer,
     start() {
       stopped = false
       void tick()
@@ -911,6 +932,10 @@ export function apply(ctx, rawConfig) {
             return
           case 'connect':
             sendJson(res, 200, { ok: true, ...(await link.connectDevice(payload)) })
+            return
+          case 'disconnect':
+            await link.removePeer(payload.peer)
+            sendJson(res, 200, await link.snapshot())
             return
           case 'task-create':
             await link.upsertTask({ title: payload.title, owner: payload.owner, status: payload.status ?? 'todo', note: payload.note })
@@ -1050,6 +1075,22 @@ export function apply(ctx, rawConfig) {
     async execute(args) {
       const result = await link.connectDevice(args ?? {})
       return [`${result.name}（${result.host}）接入结果`, ...result.steps.map((step) => `${step.ok ? '✓' : '!'} ${step.step}：${step.detail}`)].join('\n')
+    },
+  })
+
+  toolDefinitions.push({
+    name: 'peer_disconnect',
+    description: 'Remove a device that was added at runtime through peer_connect: its probes stop and it leaves the orb. '
+      + 'Devices declared in the profile patch are configuration and are not removed this way.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['peer'],
+      properties: { peer: { type: 'string', description: 'Device id to remove.' } },
+    },
+    async execute(args) {
+      const removed = await link.removePeer(args?.peer)
+      return `已断开 ${removed}`
     },
   })
 

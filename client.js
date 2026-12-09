@@ -157,6 +157,14 @@ window.__ModuleLoader__.load({
             peer.version ? ` · ${peer.version}` : '',
             peer.openTasks > 0 ? ` · 待办 ${peer.openTasks}` : '',
             peer.lastError ? ` · ${peer.lastError}` : ''),
+          (peer.linkPeers ?? []).length > 0
+            ? h('span', {
+              style: {
+                display: 'block', fontSize: 10.5, opacity: 0.55,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              },
+            }, `↳ 它还连着：${(peer.linkPeers ?? []).map((item) => item.name ?? item.id).join('、')}`)
+            : null,
         ),
       )
     }
