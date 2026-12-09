@@ -401,7 +401,6 @@ function createLink(ctx, config) {
       await mirrorLedger(ledgerPart)
       void pushHeartbeat(peer)
       void pullOutbox(peer)
-      void pullRoom()
       return runtime_
     } finally {
       runtime_.probing = false
@@ -719,6 +718,42 @@ function createLink(ctx, config) {
     return null
   }
 
+  /**
+   * Tell the agent living in the mirror session what that session is: a read-only
+   * projection written by this plugin. Stray human input must not be executed, and
+   * the room's own truth never comes from this session.
+   */
+  const MIRROR_PROMPT = [
+    'This session is a **read-only mirror** written by the dsh-peer plugin: it holds the',
+    'multi-device room transcript for offline reading. The room\'s authoritative copy lives',
+    'in the hub\'s room.jsonl and in ~/.dsh-peer/room-cache.jsonl, never in this session.',
+    '',
+    'Rules for this session:',
+    '- Messages written with the prefix `[房间 seq N · …]` are room messages mirrored here.',
+    '- If you see a user message that does NOT start with `[房间 seq`, it is stray input',
+    '  typed directly into this mirror. Do not act on it and do not run tools for it:',
+    '  answer in one line that this is a read-only mirror and that the person should',
+    '  speak in the floating-orb room panel instead.',
+  ].join('\n')
+
+  let mirrorNamed = false
+
+  /** Rename the mirror session once, so the sidebar shows what it is. */
+  async function nameMirrorSession() {
+    if (mirrorNamed) return
+    try {
+      const sessions = ctx.get('sessions')
+      const titles = ctx.get('sessionTitle')
+      const session = sessions?.get?.(channelSessionId)
+      if (session && titles?.rename) {
+        titles.rename(session, '房间镜像 · 只读（dsh-peer）')
+        mirrorNamed = true
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-peer: 镜像会话命名失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
   async function channelAgent() {
     const registry = agentsService()
     if (!registry) throw new Error('这台设备没有 agents 服务')
@@ -729,7 +764,7 @@ function createLink(ctx, config) {
     const owned = asAgent(channelHandles.get(channelSessionId))
     if (owned) return owned
     const live = asAgent(registry.get(channelSessionId))
-    if (live) return live
+    if (live) { void nameMirrorSession(); return live }
     await clearStaleLock()
     let resumeFailure = null
     try {
@@ -740,6 +775,7 @@ function createLink(ctx, config) {
       }))
       if (resumed) {
         channelHandles.set(channelSessionId, resumed)
+        void nameMirrorSession()
         void stamp('channel.stamp', `resumed ${channelSessionId} route=${route ? `${route.provider}/${route.model}` : 'default'}`)
         return resumed
       }
@@ -751,7 +787,18 @@ function createLink(ctx, config) {
     // `meta.cwd` decides which workspace bucket the session lives in. Without it
     // the store files the session under `_no-cwd`, which the page cannot open by
     // workspace, so the reader answers `session/not-found`.
-    const options = { sessionId: channelSessionId, meta: { cwd } }
+    const options = {
+      sessionId: channelSessionId,
+      meta: { cwd },
+      // The mirror's own agent is told what this session is before it is published.
+      setup: (agentCtx) => {
+        try {
+          agentCtx.systemPrompt.section({ name: 'dsh-peer:room-mirror', order: 900, text: MIRROR_PROMPT })
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-peer: 镜像提示注册失败：${error instanceof Error ? error.message : String(error)}`)
+        }
+      },
+    }
     if (route) options.agentOptions = route
     let created
     try {
@@ -781,6 +828,7 @@ function createLink(ctx, config) {
     }
     if (!created) throw new Error('创建渠道会话后没有拿到可用 Agent')
     channelHandles.set(channelSessionId, created)
+    void nameMirrorSession()
     void stamp('channel.stamp', `created ${channelSessionId} route=${route ? `${route.provider}/${route.model}` : 'default'}`)
     return created
   }
@@ -1005,7 +1053,8 @@ function createLink(ctx, config) {
   const humanId = String(config.room?.human ?? 'lpc')
   const hubPeerId = String(config.room?.hubPeer ?? '')
   const isHub = String(config.role ?? 'local') === 'hub'
-  const roomDir = path.join(dshHome(), 'peer', 'room')
+  // HOME-based, like the rest of the mailbox, so both ends address the same file.
+  const roomDir = path.join(mailboxDir, 'room')
   const hubRoom = isHub ? createRoom(roomDir, { seat: seatId, human: humanId }) : null
   const cursorFile = path.join(mailboxDir, 'room-cursor.json')
   const roomCacheFile = path.join(mailboxDir, 'room-cache.jsonl')
@@ -1084,15 +1133,31 @@ function createLink(ctx, config) {
     return `[房间 seq ${row.seq} · ${who}]`
   }
 
-  /** Spoke side: mirror the room locally, wake only the seat a row is addressed to. */
+  /** Both sides mirror the room; the hub reads its own file, a spoke reads over SSH. */
   async function pullRoom() {
-    if (!roomEnabled || isHub) return 0
+    if (!roomEnabled) return 0
     let rows
-    try { rows = await readRemoteRoom() } catch { return 0 }
+    if (isHub) {
+      rows = hubRoom.read(0, 160, null).sort((left, right) => Number(left.seq) - Number(right.seq))
+    } else {
+      try { rows = await readRemoteRoom() } catch { return 0 }
+    }
     const cursor = readCursor()
     let delivered = 0
     let maxSeq = cursor
+    // Dedupe against everything already mirrored, including rows written by an
+    // earlier pull that this in-memory list has not reloaded yet.
     const known = new Set(roomCache.messages.map((row) => row.seq))
+    try {
+      const mirrored = readFileSync(roomCacheFile, 'utf8')
+      for (const line of mirrored.split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        try { known.add(JSON.parse(trimmed).seq) } catch { /* torn line */ }
+      }
+    } catch {
+      // No mirror yet.
+    }
     const cacheLines = []
     for (const row of rows) {
       const seq = Number(row.seq) || 0
@@ -1101,6 +1166,16 @@ function createLink(ctx, config) {
       if (seq <= cursor) continue
       maxSeq = Math.max(maxSeq, seq)
       if (!addressedTo(row, seatId)) continue
+      // Never echo a seat's own utterance back into its own session: that would spend
+      // a turn on the message the person just typed in this seat's own panel.
+      if (row.from?.seat === seatId) continue
+      // Wake policy: only a human message, or an explicitly delegated/task row, may
+      // spend a turn here. A device's chat/reply to a person is mirrored for display
+      // but must not wake another device's agent — otherwise two agents ping-pong.
+      const wake = row.from?.kind === 'human'
+        || row.kind_of_message === 'delegate'
+        || row.kind_of_message === 'task'
+      if (!wake) continue
       if (row.kind_of_message === 'grant' || row.kind_of_message === 'refused' || row.kind_of_message === 'approval') continue
       const text = `${roomHeader(row)} ${row.text}`
       const source = row.from?.kind === 'human'
@@ -1483,6 +1558,7 @@ function createLink(ctx, config) {
 
   let loop = null
   let mailbox = null
+  let roomLoop = null
   let stopped = false
 
   async function tick() {
@@ -1531,13 +1607,17 @@ function createLink(ctx, config) {
       // A conversation should feel prompt, so the inbox is drained often; the
       // outbox is collected on each probe because it needs a round trip.
       mailbox = setInterval(() => { void drainInbox() }, 3_000)
+      // A chat should not wait for the 30s SSH probe: the room pulls on its own timer.
+      if (roomEnabled) roomLoop = setInterval(() => { void pullRoom() }, 5_000)
     },
     stop() {
       stopped = true
       if (loop) clearInterval(loop)
       if (mailbox) clearInterval(mailbox)
+      if (roomLoop) clearInterval(roomLoop)
       loop = null
       mailbox = null
+      roomLoop = null
     },
   }
 }
