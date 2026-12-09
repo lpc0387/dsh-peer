@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process'
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat as statFile, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { createRoom } from './room.js'
 import { fileURLToPath } from 'node:url'
 
 /** The HTTP carrier (routes) and the browser trust fence, plus the tool seat. */
@@ -400,6 +401,7 @@ function createLink(ctx, config) {
       await mirrorLedger(ledgerPart)
       void pushHeartbeat(peer)
       void pullOutbox(peer)
+      void pullRoom()
       return runtime_
     } finally {
       runtime_.probing = false
@@ -445,6 +447,34 @@ function createLink(ctx, config) {
   }
 
   // ---------------------------------------------------------------- snapshot
+
+  /** What the panel renders for the room. */
+  function roomSnapshot() {
+    if (!roomEnabled) return null
+    if (isHub && hubRoom) {
+      const rows = hubRoom.read(0, 80, null).filter(hasRecipients)
+      return {
+        seat: seatId,
+        human: humanId,
+        hub: true,
+        hubPeer: null,
+        seq: hubRoom.lastSeq(),
+        messages: rows.slice(-40),
+        pending: rows.filter((row) => row.kind_of_message === 'approval' && row.approval?.status === 'awaiting'),
+        grants: hubRoom.grantState().filter((row) => row.state === 'active'),
+      }
+    }
+    return {
+      seat: seatId,
+      human: humanId,
+      hub: false,
+      hubPeer: hubPeerId,
+      seq: readCursor(),
+      messages: roomCache.messages.slice(-40),
+      pending: roomCache.pending,
+      grants: [],
+    }
+  }
 
   /** The aggregate the orb and the panel read: one call, no side effects. */
   async function snapshot() {
@@ -542,6 +572,7 @@ function createLink(ctx, config) {
         fanout: [...channelHandles.keys()],
         dialled: Boolean(heartbeat),
       },
+      room: roomSnapshot(),
       ledgerPath,
       updatedAt: new Date().toISOString(),
     }
@@ -798,7 +829,7 @@ function createLink(ctx, config) {
    * (or another plugin) therefore never has to guess from the text whether the
    * person interrupted or the link spoke.
    */
-  async function injectLocal({ sessionId, text, from }) {
+  async function injectLocal({ sessionId, text, from, source: sourceOverride }) {
     const registry = agentsService()
     if (!registry) throw new Error('这台设备没有 agents 服务')
     // The channel owns its own session by default: it is created (or resumed) on
@@ -806,7 +837,7 @@ function createLink(ctx, config) {
     let agent = sessionId ? asAgent(registry.get(sessionId)) : null
     if (!agent) agent = await channelAgent()
     const content = [{ type: 'text', text }]
-    const source = { kind: 'peer', device: from ?? self.name, channel: 'dsh-peer' }
+    const source = sourceOverride ?? { kind: 'peer', device: from ?? self.name, channel: 'dsh-peer' }
     // `followup()` takes a complete UserMessage, not just `{ content, source }`.
     // A message without an id is written un-identified, and the Host then refuses
     // to reload the session ("event at seq N lacks an identified message"), which
@@ -870,8 +901,12 @@ function createLink(ctx, config) {
       try { message = JSON.parse(lines[index]) } catch { continue }
       if (message?.id && seenInbox.has(message.id)) continue
       try {
-        await injectLocal(message)
-        if (message?.id) seenInbox.add(message.id)
+        if (typeof message?.kind === 'string' && message.kind.startsWith('room-')) {
+          await handleRoomEnvelope(message)
+        } else {
+          await injectLocal(message)
+          if (message?.id) seenInbox.add(message.id)
+        }
         delivered += 1
       } catch (error) {
         // Put this line back together with everything after it: a refused batch must
@@ -955,6 +990,261 @@ function createLink(ctx, config) {
       ].join('; '), { timeoutMs: 15_000 })
     }
     return delivered
+  }
+
+  // ---------------------------------------------------------------- room
+
+  /**
+   * One shared chat room. The hub is the only writer of `room.jsonl` (global seq);
+   * every other seat pushes a `room-*` envelope into the hub's inbox and pulls the
+   * room tail over SSH. That keeps the proven mailbox transport and adds one
+   * authoritative transcript on top of it.
+   */
+  const roomEnabled = config.room?.enabled !== false
+  const seatId = String(config.room?.seat ?? config.seat ?? self.name)
+  const humanId = String(config.room?.human ?? 'lpc')
+  const hubPeerId = String(config.room?.hubPeer ?? '')
+  const isHub = String(config.role ?? 'local') === 'hub'
+  const roomDir = path.join(dshHome(), 'peer', 'room')
+  const hubRoom = isHub ? createRoom(roomDir, { seat: seatId, human: humanId }) : null
+  const cursorFile = path.join(mailboxDir, 'room-cursor.json')
+  const roomCacheFile = path.join(mailboxDir, 'room-cache.jsonl')
+  const roomCache = { seq: 0, messages: [], pending: [] }
+
+  /** Load the durable room mirror written by earlier pulls. */
+  function loadRoomCache() {
+    try {
+      const text = readFileSync(roomCacheFile, 'utf8')
+      const rows = []
+      for (const line of text.split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        try { rows.push(JSON.parse(trimmed)) } catch { /* torn line */ }
+      }
+      rows.sort((left, right) => Number(left.seq) - Number(right.seq))
+      roomCache.messages = rows.slice(-200)
+      roomCache.pending = roomCache.messages.filter((row) => row.kind_of_message === 'approval' && row.approval?.status === 'awaiting')
+      roomCache.seq = rows.length > 0 ? Number(rows[rows.length - 1].seq) : 0
+    } catch {
+      // First boot: nothing mirrored yet.
+    }
+  }
+  if (roomEnabled && !isHub) loadRoomCache()
+
+  function hubPeer() {
+    const peer = peers.find((candidate) => candidate.id === hubPeerId)
+    if (!peer) throw new Error(`未配置 room.hubPeer（当前 ${hubPeerId || '空'}）`)
+    return peer
+  }
+
+  /** Push one `room-*` envelope into the hub's inbox (spoke side). */
+  async function postToHub(envelope) {
+    const peer = hubPeer()
+    const line = `${JSON.stringify({ ...envelope, seat: seatId, at: new Date().toISOString() })}\n`
+    const result = await sshExec(peer, 'mkdir -p "$HOME/.dsh-peer" && cat >> "$HOME/.dsh-peer/inbox.jsonl"', {
+      stdin: line,
+      timeoutMs: 15_000,
+    })
+    if (!result.ok) throw new Error(`投递到 hub 失败：${result.stderr.split('\n').filter(Boolean).slice(-1)[0] ?? 'ssh 失败'}`)
+  }
+
+  /** Read the hub's room tail (spoke side). */
+  async function readRemoteRoom(limit = 160) {
+    const peer = hubPeer()
+    const result = await sshExec(peer, `tail -n ${limit} "$HOME/.dsh-peer/room/room.jsonl" 2>/dev/null`, { timeoutMs: 15_000 })
+    if (!result.ok) throw new Error('读取房间失败')
+    const rows = []
+    for (const line of result.stdout.split('\n')) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      try { rows.push(JSON.parse(trimmed)) } catch { /* torn line */ }
+    }
+    return rows.sort((left, right) => Number(left.seq) - Number(right.seq))
+  }
+
+  function readCursor() {
+    try { return Number(JSON.parse(readFileSync(cursorFile, 'utf8')).lastSeq) || 0 } catch { return 0 }
+  }
+
+  async function writeCursor(seq) {
+    await mkdir(mailboxDir, { recursive: true })
+    await writeFile(cursorFile, JSON.stringify({ lastSeq: seq, at: new Date().toISOString() }), 'utf8')
+  }
+
+  const hasRecipients = (row) => Array.isArray(row.to) && row.to.length > 0
+
+  const addressedTo = (row, seat) => {
+    const to = Array.isArray(row.to) ? row.to : []
+    return to.includes('@all') || to.includes(seat) || row.from?.seat === seat
+  }
+
+  /** Header the receiving agent sees, so it knows who spoke and at which seq. */
+  function roomHeader(row) {
+    const who = row.from?.kind === 'human' ? `${row.from.human ?? humanId} · @${row.from.seat ?? '?'}` : `${row.from?.seat ?? '设备'}`
+    return `[房间 seq ${row.seq} · ${who}]`
+  }
+
+  /** Spoke side: mirror the room locally, wake only the seat a row is addressed to. */
+  async function pullRoom() {
+    if (!roomEnabled || isHub) return 0
+    let rows
+    try { rows = await readRemoteRoom() } catch { return 0 }
+    const cursor = readCursor()
+    let delivered = 0
+    let maxSeq = cursor
+    const known = new Set(roomCache.messages.map((row) => row.seq))
+    const cacheLines = []
+    for (const row of rows) {
+      const seq = Number(row.seq) || 0
+      if (!seq || !hasRecipients(row)) continue
+      if (!known.has(seq)) cacheLines.push(row)
+      if (seq <= cursor) continue
+      maxSeq = Math.max(maxSeq, seq)
+      if (!addressedTo(row, seatId)) continue
+      if (row.kind_of_message === 'grant' || row.kind_of_message === 'refused' || row.kind_of_message === 'approval') continue
+      const text = `${roomHeader(row)} ${row.text}`
+      const source = row.from?.kind === 'human'
+        ? { kind: 'human', human: row.from.human ?? humanId, via: 'room', seq, seat: row.from.seat }
+        : { kind: 'peer', device: row.from?.seat ?? 'peer', via: 'room', seq }
+      try {
+        await injectLocal({ text, sessionId: null, from: row.from?.seat ?? humanId, source })
+        delivered += 1
+      } catch {
+        break
+      }
+    }
+    // Durable local mirror: the session only records what woke it (each wake is a
+    // model turn, so mirroring everything there would cost one turn per message).
+    // The cache file is what makes the room readable while the link is down.
+    if (cacheLines.length > 0) {
+      await mkdir(mailboxDir, { recursive: true })
+      await appendFile(roomCacheFile, `${cacheLines.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8')
+    }
+    if (maxSeq > cursor) await writeCursor(maxSeq)
+    roomCache.messages = [...roomCache.messages, ...cacheLines].slice(-200)
+    roomCache.seq = Math.max(maxSeq, roomCache.seq)
+    roomCache.pending = roomCache.messages.filter((row) => row.kind_of_message === 'approval' && row.approval?.status === 'awaiting')
+    return delivered
+  }
+
+  /** Hub side: append one room row, gating device-to-device delegation. */
+  function appendRoom(entry) {
+    if (!hubRoom) throw new Error('本机不是 hub')
+    const from = entry.from ?? { kind: 'human', human: humanId, seat: seatId }
+    if (entry.kind_of_message === 'delegate' && from.kind === 'device') {
+      const target = (entry.to ?? [])[0]
+      const grant = hubRoom.findGrant({ grantee: from.seat, target, scope: entry.thread ? `thread:${entry.thread}` : undefined })
+      if (!grant) {
+        hubRoom.append({
+          from, to: entry.to, kind_of_message: 'refused',
+          text: `${from.seat} 试图指派 ${target}（未授权）`,
+        })
+        throw new Error(`DELEGATE_NOT_GRANTED：${from.seat} → ${target} 无有效授权`)
+      }
+      if (Number(entry.hop ?? 1) > Number(grant.maxHops ?? 1)) throw new Error('DELEGATE_HOP_EXCEEDED')
+      hubRoom.useGrant(grant)
+    }
+    return hubRoom.append({ ...entry, from })
+  }
+
+  /** Hub side: decide an approval and issue the grant. */
+  function decideApprovalOnHub({ seq, decision, scope, maxUses }) {
+    if (!hubRoom) throw new Error('本机不是 hub')
+    const rows = hubRoom.read(0, 400, null)
+    const row = rows.find((item) => Number(item.seq) === Number(seq))
+    if (!row?.approval) throw new Error(`找不到待审 seq ${seq}`)
+    const allowed = decision !== 'deny'
+    const updated = hubRoom.decideApproval(seq, {
+      status: allowed ? 'approved' : 'denied',
+      decidedBy: `human:${humanId}`,
+      decidedAt: new Date().toISOString(),
+      decision,
+    })
+    if (!allowed) {
+      hubRoom.append({ from: { kind: 'human', human: humanId, seat: seatId }, to: [row.from?.seat], kind_of_message: 'refused', text: `你拒绝了 ${row.from?.seat} 指挥 ${row.approval.target}`, ref: seq })
+      return { seq, status: 'denied' }
+    }
+    const grant = hubRoom.appendGrant({
+      grantee: row.from?.seat,
+      target: row.approval.target,
+      scope: scope ?? `thread:${row.thread ?? row.approval.thread}`,
+      maxUses: Number(maxUses ?? (decision === 'allow-thread' ? 3 : 1)),
+      maxHops: 1,
+      uses: 0,
+      state: 'active',
+      decidedBy: `human:${humanId}`,
+      approvalSeq: seq,
+    })
+    return { seq, status: 'approved', grant }
+  }
+
+  /** Hub side: drain one `room-*` envelope that a seat pushed into the inbox. */
+  async function handleRoomEnvelope(message) {
+    if (!isHub) return false
+    if (!message || typeof message.kind !== 'string' || !message.kind.startsWith('room-')) return false
+    try {
+      if (message.kind === 'room-post') {
+        const record = appendRoom({
+          from: message.from,
+          to: message.to,
+          kind_of_message: message.kind_of_message ?? 'chat',
+          text: message.text,
+          thread: message.thread,
+          hop: message.hop,
+        })
+        void stamp('room.stamp', `post seq=${record.seq} from=${message.from?.seat ?? '?'}`)
+      } else if (message.kind === 'room-approval') {
+        const record = hubRoom.append({
+          from: message.from,
+          to: [seatId, '@humans'],
+          kind_of_message: 'approval',
+          text: message.text ?? '',
+          thread: message.thread,
+          approval: {
+            grantee: message.from?.seat,
+            target: message.target,
+            thread: message.thread ?? null,
+            reason: String(message.reason ?? '').slice(0, 500),
+            text: String(message.text ?? '').slice(0, 2000),
+            status: 'awaiting',
+          },
+        })
+        void stamp('room.stamp', `approval seq=${record.seq} ${message.from?.seat} → ${message.target}`)
+      } else if (message.kind === 'room-decide') {
+        decideApprovalOnHub({ seq: message.seq, decision: message.decision, scope: message.scope, maxUses: message.maxUses })
+        void stamp('room.stamp', `decide seq=${message.seq} ${message.decision}`)
+      } else if (message.kind === 'room-revoke') {
+        hubRoom.revokeGrant(message.grantId, `human:${humanId}`)
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-peer: room 处理失败：${error instanceof Error ? error.message : String(error)}`)
+      await appendFile(path.join(mailboxDir, 'room-errors.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), message, error: String(error) })}\n`, 'utf8')
+    }
+    return true
+  }
+
+  /** Blocking approval: post the request, then wait for the human's decision. */
+  async function requestDelegate({ target, reason, text, thread }, signal) {
+    if (!thread) thread = `th-${Date.now().toString(36)}`
+    await postToHub({
+      kind: 'room-approval',
+      from: { kind: 'device', seat: seatId },
+      target,
+      reason,
+      text,
+      thread,
+    })
+    const deadline = Date.now() + 24 * 60 * 60 * 1000
+    for (;;) {
+      if (signal?.aborted) return { status: 'cancelled' }
+      const rows = await readRemoteRoom()
+      const row = rows.find((item) => item.kind_of_message === 'approval' && item.approval?.grantee === seatId && item.approval?.target === target && item.approval?.thread === thread)
+      if (row && row.approval?.status !== 'awaiting') {
+        return { status: row.approval.status === 'approved' ? 'allowed' : 'denied', seq: row.seq, approval: row.approval }
+      }
+      if (Date.now() > deadline) return { status: 'cancelled' }
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
   }
 
   // ---------------------------------------------------------------- connect
@@ -1221,6 +1511,15 @@ function createLink(ctx, config) {
     sayToPeer,
     replyToPeer,
     readOutbox,
+    requestDelegate,
+    appendRoom,
+    postToRoom: async (entry) => {
+      if (isHub) return appendRoom(entry)
+      await postToHub({ kind: 'room-post', ...entry, from: entry.from ?? { kind: 'device', seat: seatId } })
+      return null
+    },
+    pullRoom,
+    roomSnapshot,
     injectLocal,
     recentSessions,
     drainInbox,
@@ -1340,7 +1639,56 @@ export function apply(ctx, rawConfig) {
           case 'task-update':
             await link.upsertTask({ id: payload.id, status: payload.status, note: payload.note, title: payload.title, owner: payload.owner })
             break
-          default:
+          case 'room-say': {
+            const to = Array.isArray(payload.to) ? payload.to : [String(payload.to ?? '@all')]
+            if (isHub) {
+              const record = appendRoom({
+                from: { kind: 'human', human: humanId, seat: seatId },
+                to,
+                kind_of_message: payload.kind_of_message ?? 'chat',
+                text: payload.text,
+              })
+              sendJson(res, 200, { ok: true, seq: record.seq })
+            } else {
+              await postToHub({
+                kind: 'room-post',
+                from: { kind: 'human', human: humanId, seat: seatId },
+                to,
+                kind_of_message: payload.kind_of_message ?? 'chat',
+                text: payload.text,
+              })
+              sendJson(res, 200, { ok: true, queued: true })
+            }
+            return
+          }
+          case 'room-read': {
+            if (isHub) {
+              sendJson(res, 200, { ok: true, messages: hubRoom.read(Number(payload.since ?? 0), 80, null) })
+            } else {
+              const rows = await readRemoteRoom()
+              sendJson(res, 200, { ok: true, messages: rows.filter((row) => Number(row.seq) > Number(payload.since ?? 0)) })
+            }
+            return
+          }
+          case 'room-decide': {
+            if (isHub) {
+              sendJson(res, 200, { ok: true, ...decideApprovalOnHub({ seq: payload.seq, decision: payload.decision }) })
+            } else {
+              await postToHub({ kind: 'room-decide', seq: payload.seq, decision: payload.decision, scope: payload.scope, maxUses: payload.maxUses })
+              sendJson(res, 200, { ok: true, queued: true })
+            }
+            return
+          }
+          case 'room-revoke': {
+            if (isHub) {
+              hubRoom.revokeGrant(payload.grantId, `human:${humanId}`)
+              sendJson(res, 200, { ok: true })
+            } else {
+              await postToHub({ kind: 'room-revoke', grantId: payload.grantId })
+              sendJson(res, 200, { ok: true, queued: true })
+            }
+            return
+          }
             sendJson(res, 400, { ok: false, error: { code: 'unknown-action', message: `未知动作 ${String(payload?.action)}` } })
             return
         }
@@ -1562,6 +1910,73 @@ export function apply(ctx, rawConfig) {
       const rows = await link.readOutbox(Math.max(1, Math.min(50, Number(args?.limit) ?? 10)))
       if (rows.length === 0) return '信箱里没有对端消息'
       return rows.map((row) => `[${row.at}] ${row.text}`).join('\n\n')
+    },
+  })
+
+  toolDefinitions.push({
+    name: 'peer_room',
+    description: 'The shared multi-device room: read the recent timeline, or post a message addressed to one device or @all. '
+      + 'Posting to a device delivers it into that device\'s own conversation as a "human" message.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['read', 'post'], description: 'read: recent room messages. post: add one.' },
+        text: { type: 'string', description: 'Message text for post.' },
+        to: { type: 'string', description: 'Target seat id or @all (default @all).' },
+        since: { type: 'number', description: 'read: only messages after this seq.' },
+      },
+    },
+    async execute(args) {
+      const state = await link.roomSnapshot()
+      if (!state) return '房间未启用'
+      if (args?.action === 'read') {
+        const rows = state.messages.filter((row) => Number(row.seq) > Number(args?.since ?? 0))
+        if (rows.length === 0) return '房间没有新消息'
+        return rows.map((row) => `#${row.seq} [${row.from?.kind === 'human' ? '你' : row.from?.seat}] ${row.text}`).join('\n')
+      }
+      const to = args?.to && args.to !== '@all' ? [String(args.to)] : ['@all']
+      const record = await link.postToRoom({
+        from: { kind: 'device', seat: state.seat },
+        to,
+        kind_of_message: 'chat',
+        text: args?.text,
+      })
+      return record ? `已写入房间 seq ${record.seq}` : '已投递到 hub（下一轮取序号）'
+    },
+  })
+
+  toolDefinitions.push({
+    name: 'request_delegate',
+    description: 'Ask the human for permission to command another device, then wait for the decision in the room. '
+      + 'This call blocks until the person approves or denies it; nothing is delivered before approval.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['target', 'reason'],
+      properties: {
+        target: { type: 'string', description: 'Seat id that should do the work.' },
+        reason: { type: 'string', description: 'Why this device needs that one; shown to the human verbatim.' },
+        text: { type: 'string', description: 'The task to hand over.' },
+      },
+    },
+    async execute(args, exec) {
+      const decision = await link.requestDelegate({
+        target: args?.target,
+        reason: args?.reason,
+        text: args?.text ?? args?.reason,
+      }, exec?.signal)
+      if (decision.status !== 'allowed') return `未获批准（${decision.status}${decision.seq ? `，seq ${decision.seq}` : ''}）`
+      await link.postToRoom({
+        from: { kind: 'device', seat: (await link.roomSnapshot()).seat },
+        to: [args?.target],
+        kind_of_message: 'delegate',
+        thread: `th-${decision.seq}`,
+        hop: 1,
+        text: args?.text ?? args?.reason,
+      })
+      return `已获批准（seq ${decision.seq}），已把任务投递给 ${args?.target}`
     },
   })
 

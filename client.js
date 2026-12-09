@@ -3,11 +3,11 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useMemo, useRef, useState } = React
+    const { useCallback, useEffect, useMemo, useState } = React
 
-    // Document-relative so a mounted deployment keeps working without a leading slash.
     const STATE_URL = 'peer/api/state'
     const ACTION_URL = 'peer/api/action'
+    const READ_KEY = 'dsh-peer.room.readSeq'
 
     const COLOR = {
       online: '#34d399',
@@ -17,7 +17,6 @@ window.__ModuleLoader__.load({
       unknown: '#64748b',
       partial: '#fbbf24',
     }
-
     const LABEL = {
       online: '全部在线',
       partial: '部分在线',
@@ -26,44 +25,24 @@ window.__ModuleLoader__.load({
       degraded: '延迟偏高',
       unknown: '等待探测',
     }
-
-    const STATE_LABEL = {
-      todo: '待办',
-      doing: '进行中',
-      review: '待确认',
-      done: '完成',
-      blocked: '阻塞',
-    }
+    const TASK_LABEL = { todo: '待办', doing: '进行中', review: '待确认', done: '完成', blocked: '阻塞' }
+    const KIND_LABEL = { chat: '', delegate: '委派', task: '任务', reply: '回复' }
 
     const STYLE = `
-      @keyframes dsh-peer-breathe {
-        0%, 100% { transform: scale(0.94); }
-        50% { transform: scale(1.06); }
-      }
-      @keyframes dsh-peer-halo {
-        0%, 100% { transform: scale(0.92); opacity: 0.10; }
-        50% { transform: scale(1.22); opacity: 0.26; }
-      }
-      @keyframes dsh-peer-ping {
-        0% { transform: scale(0.7); opacity: 0.55; }
-        100% { transform: scale(1.9); opacity: 0; }
-      }
-      @keyframes dsh-peer-blink {
-        0%, 100% { opacity: 0.28; }
-        50% { opacity: 1; }
-      }
-      .dsh-peer-core, .dsh-peer-halo, .dsh-peer-sat { transform-box: fill-box; transform-origin: center; }
-      .dsh-peer-core { animation: dsh-peer-breathe 4.2s ease-in-out infinite; }
-      .dsh-peer-halo { animation: dsh-peer-halo 4.2s ease-in-out infinite; }
-      .dsh-peer-ping { transform-box: fill-box; transform-origin: center; animation: dsh-peer-ping 2.4s ease-out infinite; }
-      .dsh-peer-blink { animation: dsh-peer-blink 1.6s ease-in-out infinite; }
-      .dsh-peer-wrap:hover .dsh-peer-core { animation-duration: 1.6s; }
-      @media (prefers-reduced-motion: reduce) {
-        .dsh-peer-core, .dsh-peer-halo, .dsh-peer-ping, .dsh-peer-blink { animation: none; }
-      }
+      @keyframes dsh-peer-breathe { 0%,100% { transform: scale(.94) } 50% { transform: scale(1.06) } }
+      @keyframes dsh-peer-halo { 0%,100% { transform: scale(.92); opacity:.10 } 50% { transform: scale(1.22); opacity:.26 } }
+      @keyframes dsh-peer-ping { 0% { transform: scale(.7); opacity:.55 } 100% { transform: scale(1.9); opacity:0 } }
+      @keyframes dsh-peer-blink { 0%,100% { opacity:.28 } 50% { opacity:1 } }
+      .dsh-peer-core,.dsh-peer-halo,.dsh-peer-sat { transform-box: fill-box; transform-origin: center }
+      .dsh-peer-core { animation: dsh-peer-breathe 4.2s ease-in-out infinite }
+      .dsh-peer-halo { animation: dsh-peer-halo 4.2s ease-in-out infinite }
+      .dsh-peer-ping { transform-box: fill-box; transform-origin: center; animation: dsh-peer-ping 2.4s ease-out infinite }
+      .dsh-peer-blink { animation: dsh-peer-blink 1.6s ease-in-out infinite }
+      @media (prefers-reduced-motion: reduce) { .dsh-peer-core,.dsh-peer-halo,.dsh-peer-ping,.dsh-peer-blink { animation: none } }
+      .dsh-peer-room { scrollbar-width: thin }
     `
 
-    function chipStyle(color, text) {
+    function chip(color) {
       return {
         display: 'inline-flex', alignItems: 'center', gap: 5, height: 20, padding: '0 8px',
         borderRadius: 10, fontSize: 11, lineHeight: '20px', whiteSpace: 'nowrap',
@@ -72,7 +51,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Browser-side probe: the Host route answers the full aggregate snapshot. */
     function useLink() {
       const [state, setState] = useState(null)
       const [error, setError] = useState(null)
@@ -114,237 +92,249 @@ window.__ModuleLoader__.load({
         let alive = true
         const tick = () => { if (alive) void load() }
         tick()
-        const timer = setInterval(tick, 6000)
+        const timer = setInterval(tick, 5000)
         return () => { alive = false; clearInterval(timer) }
       }, [load])
 
       return { state, error, busy, load, act }
     }
 
-    /** One satellite per peer device, spread evenly around the core. */
-    function satellites(peers) {
-      const count = peers.length
-      return peers.map((peer, index) => {
-        const angle = (-90 + (360 / Math.max(count, 1)) * index) * (Math.PI / 180)
-        const radius = 44
-        return { peer, x: 66 + Math.cos(angle) * radius, y: 66 + Math.sin(angle) * radius }
-      })
-    }
-
-    function PeerRow(props) {
-      const { peer } = props
-      const color = COLOR[peer.status] ?? COLOR.unknown
-      return h('div', {
-        style: {
-          display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0',
-          borderBottom: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.16))',
-        },
-      },
-        h('span', {
-          style: {
-            width: 8, height: 8, borderRadius: '50%', flex: '0 0 auto',
-            background: color, boxShadow: `0 0 6px ${color}`,
-          },
-        }),
-        h('span', { style: { flex: '1 1 auto', minWidth: 0 } },
-          h('span', {
-            style: { display: 'block', fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-            title: `${peer.name} · ${peer.host || '未填地址'}`,
-          }, peer.name),
-          h('span', { style: { display: 'block', fontSize: 11, opacity: 0.62, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-            peer.host || '未填地址',
-            peer.latencyMs !== null ? ` · ${peer.latencyMs}ms` : '',
-            peer.version ? ` · ${peer.version}` : '',
-            peer.openTasks > 0 ? ` · 待办 ${peer.openTasks}` : '',
-            peer.lastError ? ` · ${peer.lastError}` : ''),
-          (peer.linkPeers ?? []).length > 0
-            ? h('span', {
-              style: {
-                display: 'block', fontSize: 10.5, opacity: 0.55,
-                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-              },
-            }, `↳ 它还连着：${(peer.linkPeers ?? []).map((item) => item.name ?? item.id).join('、')}`)
-            : null,
-        ),
-      )
-    }
-
-    function Panel(props) {
-      const { state, busy, onProbe, onClose, onConnect } = props
-      const [host, setHost] = useState('')
-      const [user, setUser] = useState('root')
-      const [log, setLog] = useState(null)
-      const [connecting, setConnecting] = useState(false)
-      const submit = useCallback(async (event) => {
-        event?.preventDefault?.()
-        const target = host.trim()
-        if (!target) return
-        setConnecting(true)
-        setLog(null)
-        try {
-          const body = await onConnect({ host: target, user: user.trim() || 'root' })
-          setLog(body)
-        } finally {
-          setConnecting(false)
-        }
-      }, [host, user, onConnect])
-      const peers = state?.peers ?? []
-      const routes = state?.routes ?? []
-      const recent = state?.tasks?.recent ?? []
-      const overall = state?.overall ?? 'unknown'
-      return h('div', {
-        style: {
-          position: 'absolute', right: 0, bottom: 140, width: 344, maxHeight: '62vh',
-          display: 'flex', flexDirection: 'column',
-          background: 'var(--dsw-surface-raised, #1c1f24)',
-          color: 'var(--dsw-text-primary, #e6e8eb)',
-          border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))',
-          borderRadius: 14, overflow: 'hidden',
-          boxShadow: '0 18px 48px rgba(0,0,0,0.42)',
-          pointerEvents: 'auto',
-        },
-      },
-        h('div', {
-          style: { display: 'flex', alignItems: 'center', gap: 8, padding: '11px 13px', borderBottom: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.16))' },
-        },
-          h('span', { style: { fontSize: 13, fontWeight: 700 } }, '多设备 DSH 联系'),
-          h('span', { style: chipStyle(COLOR[overall] ?? COLOR.unknown) }, LABEL[overall] ?? overall),
-          h('span', { style: { flex: '1 1 auto' } }),
-          h('button', {
-            type: 'button',
-            onClick: onProbe,
-            disabled: busy,
-            title: '重新探测所有设备',
-            style: {
-              border: 0, borderRadius: 7, padding: '3px 8px', fontSize: 11, cursor: busy ? 'progress' : 'pointer',
-              color: 'inherit', background: 'rgba(128,128,128,0.18)', opacity: busy ? 0.6 : 1,
-            },
-          }, busy ? '探测中' : '探测'),
-          h('button', {
-            type: 'button', onClick: onClose, title: '关闭',
-            style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 15, opacity: 0.6, padding: '0 2px' },
-          }, '×'),
-        ),
-        h('form', {
-          onSubmit: submit,
-          style: {
-            display: 'flex', gap: 6, padding: '9px 13px',
-            borderBottom: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.16))',
-          },
-        },
-          h('input', {
-            value: host,
-            onChange: (event) => setHost(event.target.value),
-            placeholder: '设备 IP，如 hub.example.com',
-            spellCheck: false,
-            'aria-label': '要接入的设备 IP',
-            style: {
-              flex: '1 1 auto', minWidth: 0, height: 26, padding: '0 8px', fontSize: 12,
-              color: 'inherit', background: 'rgba(128,128,128,0.12)',
-              border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))',
-              borderRadius: 7, outline: 'none',
-            },
-          }),
-          h('input', {
-            value: user,
-            onChange: (event) => setUser(event.target.value),
-            placeholder: '用户',
-            spellCheck: false,
-            'aria-label': 'SSH 用户',
-            style: {
-              width: 58, height: 26, padding: '0 6px', fontSize: 12,
-              color: 'inherit', background: 'rgba(128,128,128,0.12)',
-              border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))',
-              borderRadius: 7, outline: 'none',
-            },
-          }),
-          h('button', {
-            type: 'submit',
-            disabled: connecting || host.trim().length === 0,
-            style: {
-              height: 26, padding: '0 10px', fontSize: 12, border: 0, borderRadius: 7,
-              fontWeight: 600, color: '#06231c',
-              cursor: connecting || host.trim().length === 0 ? 'default' : 'pointer',
-              background: connecting ? '#4b6b62' : '#34d399',
-              opacity: connecting || host.trim().length === 0 ? 0.7 : 1,
-            },
-          }, connecting ? '接入中' : '接入'),
-        ),
-        log && h('div', { style: { padding: '8px 13px 0', fontSize: 11, lineHeight: 1.65 } },
-          h('div', { style: { fontWeight: 700, marginBottom: 3, color: log.ok ? COLOR.online : COLOR.offline } },
-            log.ok ? `已接入 ${log.name ?? host}` : '接入失败'),
-          log.ok
-            ? (log.steps ?? []).map((step, index) => h('div', {
-              key: `${index}-${step.step}`,
-              style: { opacity: step.ok ? 0.86 : 1, color: step.ok ? undefined : COLOR.offline },
-            }, `${step.ok ? '✓' : '!'} ${step.step}：${step.detail}`))
-            : h('div', { style: { color: COLOR.offline } }, log.error?.message ?? '未知错误'),
-        ),
-        h('div', { style: { overflowY: 'auto', padding: '4px 13px 12px' } },
-          peers.length === 0
-            ? h('div', { style: { fontSize: 12, opacity: 0.7, padding: '10px 0' } },
-              '还没有配置对端设备。在 profile 的 cordis.patch.yml 里给 dsh-peer 填 peers 列表。')
-            : peers.map((peer) => h(PeerRow, { key: peer.id, peer })),
-          state?.self
-            ? h('div', { style: { fontSize: 11, opacity: 0.6, paddingTop: 8 } },
-              `本机：${state.self.name}（${(state.self.tags ?? []).slice(0, 4).join(' / ')}）`)
-            : null,
-
-          routes.length > 0 && h('div', { style: { marginTop: 12 } },
-            h('div', { style: { fontSize: 11, fontWeight: 700, opacity: 0.75, marginBottom: 5 } }, '任务归属规则'),
-            routes.slice(0, 6).map((route) => h('div', {
-              key: route.owner + route.why,
-              style: { display: 'flex', gap: 6, fontSize: 11.5, padding: '2px 0', opacity: 0.85 },
-            },
-              h('span', { style: { flex: '0 0 auto', fontWeight: 600 } }, route.ownerName),
-              h('span', { style: { opacity: 0.7, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                (route.keywords ?? []).slice(0, 5).join(' / ')),
-            )),
-          ),
-
-          recent.length > 0 && h('div', { style: { marginTop: 12 } },
-            h('div', { style: { fontSize: 11, fontWeight: 700, opacity: 0.75, marginBottom: 5 } }, '任务台账'),
-            recent.slice(0, 6).map((task) => h('div', {
-              key: task.id,
-              style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, padding: '2px 0' },
-            },
-              h('span', {
-                style: {
-                  flex: '0 0 auto', width: 6, height: 6, borderRadius: '50%',
-                  background: task.status === 'done' ? COLOR.online : task.status === 'blocked' ? COLOR.offline : COLOR.degraded,
-                },
-              }),
-              h('span', {
-                style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-                title: task.title,
-              }, task.title),
-              h('span', { style: { flex: '0 0 auto', opacity: 0.6 } }, STATE_LABEL[task.status] ?? task.status),
-            )),
-          ),
-        ),
-      )
-    }
-
-    /** Unread answers waiting for an upstream dialler; zero hides the badge. */
     function Badge(props) {
       const count = Math.max(0, Math.min(99, Number(props?.count) || 0))
       if (count === 0) return null
       return h('g', null,
-        h('circle', {
-          cx: 104, cy: 28, r: 11, fill: '#f87171',
-          stroke: 'var(--dsw-surface-raised, #1c1f24)', strokeWidth: 2,
-        }),
-        h('text', {
-          x: 104, y: 28, textAnchor: 'middle', dominantBaseline: 'central',
-          fontSize: 11, fontWeight: 700, fill: '#ffffff',
-        }, String(count)),
+        h('circle', { cx: 104, cy: 28, r: 11, fill: '#f87171', stroke: 'var(--dsw-surface-raised, #1c1f24)', strokeWidth: 2 }),
+        h('text', { x: 104, y: 28, textAnchor: 'middle', dominantBaseline: 'central', fontSize: 11, fontWeight: 700, fill: '#fff' }, String(count)),
+      )
+    }
+
+    /** One timeline entry. Mine on the right, others on the left, tag on the corner. */
+    function Bubble(props) {
+      const { row, mine, human } = props
+      const from = row.from ?? {}
+      const name = from.kind === 'human' ? `你 · ${from.human ?? human}` : (from.seat ?? '设备')
+      const tag = KIND_LABEL[row.kind_of_message] ?? ''
+      const time = (row.at ?? '').slice(11, 16)
+      return h('div', { style: { display: 'flex', justifyContent: mine ? 'flex-end' : 'flex-start', marginBottom: 10 } },
+        h('div', {
+          style: {
+            maxWidth: '84%', padding: '8px 11px', borderRadius: 12,
+            background: mine ? 'color-mix(in srgb, #34d399 20%, transparent)' : 'rgba(128,128,128,0.12)',
+            border: '1px solid color-mix(in srgb, #34d399 30%, transparent)',
+          },
+        },
+          h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: 3 } },
+            h('span', { style: { fontSize: 11, fontWeight: 600, color: mine ? '#34d399' : 'inherit', opacity: mine ? 1 : 0.9 } }, name),
+            h('span', { style: { flex: '1 1 auto' } }),
+            tag && h('span', { style: { fontSize: 9.5, opacity: 0.7, border: '1px solid currentColor', borderRadius: 5, padding: '0 4px' } }, tag),
+            h('span', { style: { fontSize: 9.5, opacity: 0.55, whiteSpace: 'nowrap' } }, `#${row.seq}${time ? ` · ${time}` : ''}`),
+          ),
+          h('div', { style: { fontSize: 12.5, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, row.text ?? ''),
+        ),
+      )
+    }
+
+    function PendingCard(props) {
+      const { row, busy, onDecide } = props
+      const approval = row.approval ?? {}
+      return h('div', {
+        style: {
+          padding: '9px 11px', marginBottom: 8, borderRadius: 10,
+          background: 'rgba(251,191,36,0.10)', border: '1px solid rgba(251,191,36,0.36)',
+        },
+      },
+        h('div', { style: { fontSize: 12, fontWeight: 700, color: '#fbbf24', marginBottom: 3 } },
+          `◆ 待你批准：${approval.grantee ?? '?'} → ${approval.target ?? '?'}（#${row.seq}）`),
+        h('div', { style: { fontSize: 11.5, opacity: 0.9, marginBottom: 6 } }, `理由：${approval.reason ?? '（未说明）'}`),
+        h('div', { style: { display: 'flex', gap: 6 } },
+          h('button', { type: 'button', disabled: busy, onClick: () => onDecide(row.seq, 'allow-once'),
+            style: { padding: '4px 10px', borderRadius: 7, border: 0, cursor: 'pointer', fontSize: 11.5, background: '#7c8a3f', color: '#f2f6e6' } }, '批准一次'),
+          h('button', { type: 'button', disabled: busy, onClick: () => onDecide(row.seq, 'allow-thread'),
+            style: { padding: '4px 10px', borderRadius: 7, border: 0, cursor: 'pointer', fontSize: 11.5, background: '#4a5a34', color: '#e6efd8' } }, '批准本线程 3 次'),
+          h('button', { type: 'button', disabled: busy, onClick: () => onDecide(row.seq, 'deny'),
+            style: { padding: '4px 10px', borderRadius: 7, border: 0, cursor: 'pointer', fontSize: 11.5, background: '#5a3232', color: '#f6dede' } }, '拒绝'),
+        ),
+      )
+    }
+
+    function RoomBody(props) {
+      const { state, busy, act, error } = props
+      const room = state?.room
+      const peers = state?.peers ?? []
+      const [draft, setDraft] = useState('')
+      const [target, setTarget] = useState('@all')
+      const [readSeq, setReadSeq] = useState(() => Number(globalThis.localStorage?.getItem(READ_KEY) ?? 0))
+
+      const messages = room?.messages ?? []
+      const pending = room?.pending ?? []
+      const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
+
+      useEffect(() => {
+        if (messages.length === 0) return
+        const max = Number(messages[messages.length - 1].seq) || 0
+        if (max > readSeq) {
+          setReadSeq(max)
+          try { globalThis.localStorage?.setItem(READ_KEY, String(max)) } catch { /* private mode */ }
+        }
+      }, [messages.length])
+
+      const send = useCallback(async () => {
+        const text = draft.trim()
+        if (!text) return
+        setDraft('')
+        await act({ action: 'room-say', to: target === '@all' ? ['@all'] : [target], text })
+      }, [draft, target, act])
+
+      const decide = useCallback((seq, decision) => { void act({ action: 'room-decide', seq, decision }) }, [act])
+
+      const targetOptions = useMemo(() => {
+        const options = [{ value: '@all', text: `@all（唤醒 ${onlineCount} 台 · 约 ${onlineCount} 回合）` }]
+        for (const peer of peers) options.push({ value: peer.id, text: peer.name ?? peer.id })
+        return options
+      }, [peers, onlineCount])
+
+      return h('div', { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } },
+        h('div', { className: 'dsh-peer-room', style: { flex: '1 1 auto', overflowY: 'auto', padding: '8px 12px 4px', minHeight: 120 } },
+          !room && h('div', { style: { fontSize: 12, opacity: 0.7, paddingTop: 10 } }, '房间未启用（配置 room.enabled）'),
+          room && room.hub === false && !room.hubPeer && h('div', { style: { fontSize: 12, opacity: 0.8, paddingTop: 10 } }, '未配置 room.hubPeer，无法连接房间'),
+          pending.map((row) => h(PendingCard, { key: `p-${row.seq}`, row, busy, onDecide: decide })),
+          messages.length === 0 && room
+            ? h('div', { style: { fontSize: 12, opacity: 0.65, paddingTop: 10 } }, room.hub ? '房间还没有消息。说一句试试，或 @某台设备。' : '还没有收到房间消息。')
+            : null,
+          messages.filter((row) => row.kind_of_message !== 'grant' && row.kind_of_message !== 'approval')
+            .map((row) => h(Bubble, { key: row.seq, row, mine: row.from?.seat === room?.seat, human: room?.human })),
+          error && h('div', { style: { fontSize: 11, color: '#f87171', paddingTop: 6 } }, `状态读取失败：${error}`),
+        ),
+        h('div', {
+          style: {
+            borderTop: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.16))',
+            padding: '8px 12px 10px', display: 'flex', flexDirection: 'column', gap: 6,
+          },
+        },
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            h('select', {
+              value: target, onChange: (event) => setTarget(event.target.value),
+              'aria-label': '消息目标设备',
+              style: {
+                height: 26, fontSize: 11.5, borderRadius: 7, padding: '0 4px', color: 'inherit',
+                background: 'rgba(128,128,128,0.14)',
+                border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))',
+              },
+            }, targetOptions.map((option) => h('option', { key: option.value, value: option.value }, option.text))),
+            h('input', {
+              value: draft, onChange: (event) => setDraft(event.target.value),
+              onKeyDown: (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send() } },
+              placeholder: '说点什么…', 'aria-label': '房间消息',
+              style: {
+                flex: '1 1 auto', minWidth: 0, height: 26, padding: '0 9px', fontSize: 12, color: 'inherit',
+                background: 'rgba(128,128,128,0.12)',
+                border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))', borderRadius: 7, outline: 'none',
+              },
+            }),
+            h('button', {
+              type: 'button', onClick: () => void send(), disabled: busy || !draft.trim(),
+              style: {
+                height: 26, padding: '0 12px', fontSize: 12, border: 0, borderRadius: 7, fontWeight: 600,
+                cursor: busy || !draft.trim() ? 'default' : 'pointer', color: '#06231c',
+                background: busy || !draft.trim() ? '#4b6b62' : '#34d399',
+              },
+            }, busy ? '…' : '发送'),
+          ),
+          h('div', { style: { fontSize: 9.5, opacity: 0.5 } }, 'Enter 发送 · Shift+Enter 换行 · 身份由通道决定'),
+        ),
+      )
+    }
+
+    function DetailsBody(props) {
+      const { state, busy, act } = props
+      const [host, setHost] = useState('')
+      const [user, setUser] = useState('root')
+      const [log, setLog] = useState(null)
+      const peers = state?.peers ?? []
+      const routes = state?.routes ?? []
+      const recent = state?.tasks?.recent ?? []
+      return h('div', { style: { overflowY: 'auto', padding: '6px 12px 12px', flex: '1 1 auto', minHeight: 0 } },
+        peers.map((peer) => h('div', { key: peer.id, style: { padding: '5px 0', borderBottom: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.14))' } },
+          h('div', { style: { display: 'flex', gap: 7, alignItems: 'center' } },
+            h('span', { style: { width: 8, height: 8, borderRadius: '50%', background: COLOR[peer.status] ?? COLOR.unknown } }),
+            h('span', { style: { fontSize: 12, fontWeight: 600 } }, peer.name ?? peer.id),
+            h('span', { style: { flex: '1 1 auto' } }),
+            h('span', { style: { fontSize: 10, opacity: 0.6 } }, TASK_LABEL[peer.status] ?? peer.status),
+          ),
+          h('div', { style: { fontSize: 10.5, opacity: 0.62, marginLeft: 15 } },
+            `${peer.host || '未填地址'}${peer.latencyMs !== null && peer.latencyMs !== undefined ? ` · ${peer.latencyMs}ms` : ''}${peer.openTasks ? ` · 待办 ${peer.openTasks}` : ''}`),
+        )),
+        h('div', { style: { marginTop: 10, fontSize: 11, fontWeight: 700, opacity: 0.75 } }, '任务归属规则'),
+        routes.slice(0, 6).map((route) => h('div', { key: `${route.ownerName}-${route.why}`, style: { fontSize: 11, padding: '1px 0', opacity: 0.85 } },
+          h('b', null, route.ownerName), ` ${(route.keywords ?? []).slice(0, 4).join(' / ')}`)),
+        h('div', { style: { marginTop: 10, fontSize: 11, fontWeight: 700, opacity: 0.75 } }, '任务台账'),
+        recent.slice(0, 6).map((task) => h('div', { key: task.id, style: { display: 'flex', gap: 6, fontSize: 11, padding: '1px 0' } },
+          h('span', { style: { opacity: 0.6 } }, TASK_LABEL[task.status] ?? task.status),
+          h('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, task.title))),
+        h('div', { style: { marginTop: 12, fontSize: 11, fontWeight: 700, opacity: 0.75 } }, '接入新设备'),
+        h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
+          h('input', { value: host, onChange: (e) => setHost(e.target.value), placeholder: '设备 IP', spellCheck: false,
+            style: { flex: '1 1 auto', minWidth: 0, height: 26, padding: '0 8px', fontSize: 12, color: 'inherit', background: 'rgba(128,128,128,0.12)', border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))', borderRadius: 7, outline: 'none' } }),
+          h('input', { value: user, onChange: (e) => setUser(e.target.value), placeholder: '用户', spellCheck: false,
+            style: { width: 58, height: 26, padding: '0 6px', fontSize: 12, color: 'inherit', background: 'rgba(128,128,128,0.12)', border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))', borderRadius: 7, outline: 'none' } }),
+          h('button', { type: 'button', disabled: busy || !host.trim(), onClick: async () => { setLog(await act({ action: 'connect', host: host.trim(), user: user.trim() || 'root' })) },
+            style: { height: 26, padding: '0 10px', fontSize: 12, border: 0, borderRadius: 7, fontWeight: 600, color: '#06231c', background: busy || !host.trim() ? '#4b6b62' : '#34d399' } }, '接入'),
+        ),
+        log && h('div', { style: { marginTop: 6, fontSize: 10.5, lineHeight: 1.6 } },
+          h('div', { style: { color: log.ok ? '#34d399' : '#f87171', fontWeight: 700 } }, log.ok ? `已接入 ${log.name ?? host}` : '接入失败'),
+          log.ok
+            ? (log.steps ?? []).map((step, index) => h('div', { key: index, style: { opacity: step.ok ? 0.85 : 1, color: step.ok ? undefined : '#f87171' } }, `${step.ok ? '✓' : '!'} ${step.step}：${step.detail}`))
+            : h('div', { style: { color: '#f87171' } }, log.error?.message ?? '未知错误')),
+        h('div', { style: { marginTop: 12, fontSize: 9.5, opacity: 0.45 } },
+          '身份由通道决定；本方案防误写，不防同机 agent 蓄意伪造'),
+      )
+    }
+
+    function Panel(props) {
+      const { state, busy, act, error, onProbe, onClose } = props
+      const [view, setView] = useState('room')
+      const peers = state?.peers ?? []
+      const room = state?.room
+      const overall = state?.overall ?? 'unknown'
+      const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
+      const pending = (room?.pending ?? []).length
+
+      return h('div', {
+        style: {
+          position: 'absolute', right: 0, bottom: 140, width: 380,
+          height: 'min(560px, calc(100vh - 200px))',
+          display: 'flex', flexDirection: 'column',
+          background: 'var(--dsw-surface-raised, #1c1f24)', color: 'var(--dsw-text-primary, #e6e8eb)',
+          border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))',
+          borderRadius: 14, overflow: 'hidden', boxShadow: '0 18px 48px rgba(0,0,0,0.42)', pointerEvents: 'auto',
+        },
+      },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px', borderBottom: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.16))' } },
+          h('span', { style: { fontSize: 13, fontWeight: 700 } }, '多设备 DSH 联系'),
+          h('span', { style: chip(COLOR[overall] ?? COLOR.unknown) }, LABEL[overall] ?? overall),
+          h('span', { style: { flex: '1 1 auto' } }),
+          h('button', { type: 'button', onClick: () => setView(view === 'room' ? 'details' : 'room'), title: '切换视图',
+            style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 13, opacity: 0.7 } }, view === 'room' ? '⚙' : '💬'),
+          h('button', { type: 'button', onClick: onProbe, disabled: busy, title: '重新探测',
+            style: { border: 0, borderRadius: 7, padding: '3px 8px', fontSize: 11, cursor: busy ? 'progress' : 'pointer', color: 'inherit', background: 'rgba(128,128,128,0.18)' } }, busy ? '…' : '探测'),
+          h('button', { type: 'button', onClick: onClose, title: '关闭', style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 15, opacity: 0.6 } }, '×'),
+        ),
+        h('div', { style: { display: 'flex', gap: 5, alignItems: 'center', padding: '6px 12px', borderBottom: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.12))' } },
+          peers.slice(0, 6).map((peer) => h('span', { key: peer.id, title: `${peer.name ?? peer.id} · ${peer.status}`, style: { display: 'inline-flex', gap: 4, alignItems: 'center', fontSize: 10, opacity: 0.75 } },
+            h('span', { style: { width: 6, height: 6, borderRadius: '50%', background: COLOR[peer.status] ?? COLOR.unknown } }), peer.name ?? peer.id)),
+          h('span', { style: { flex: '1 1 auto' } }),
+          pending > 0 && h('span', { style: chip('#fbbf24') }, `待审 ${pending}`),
+          h('span', { style: { fontSize: 10, opacity: 0.55 } }, `${onlineCount}/${peers.length} 在线`),
+        ),
+        view === 'room'
+          ? h(RoomBody, { state, busy, act, error })
+          : h(DetailsBody, { state, busy, act }),
       )
     }
 
     function Orb() {
       const { state, error, busy, load, act } = useLink()
       const [open, setOpen] = useState(false)
-      const rootRef = useRef(null)
 
       const onConnect = useCallback(async (payload) => {
         const body = await act({ action: 'connect', ...payload })
@@ -355,33 +345,31 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!open) return undefined
         const onKey = (event) => { if (event.key === 'Escape') setOpen(false) }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
+        globalThis.addEventListener('keydown', onKey)
+        return () => globalThis.removeEventListener('keydown', onKey)
       }, [open])
 
       const peers = state?.peers ?? []
       const overall = error ? 'offline' : (state?.overall ?? 'unknown')
       const coreColor = COLOR[overall] ?? COLOR.unknown
-      const dots = useMemo(() => satellites(peers), [peers])
+      const dots = useMemo(() => {
+        const count = peers.length
+        return peers.map((peer, index) => {
+          const angle = (-90 + (360 / Math.max(count, 1)) * index) * (Math.PI / 180)
+          return { peer, x: 66 + Math.cos(angle) * 44, y: 66 + Math.sin(angle) * 44 }
+        })
+      }, [peers])
       const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
+      const badge = (state?.mailbox?.outbox ?? 0) + (state?.room?.pending ?? []).length
 
-      return h('div', {
-        ref: rootRef,
-        className: 'dsh-peer-wrap',
-        style: { position: 'fixed', right: 20, bottom: 18, width: 132, height: 132, zIndex: 40, pointerEvents: 'none' },
-      },
+      return h('div', { style: { position: 'fixed', right: 20, bottom: 18, width: 132, height: 132, zIndex: 40, pointerEvents: 'none' } },
         h('style', null, STYLE),
-        open && h(Panel, { state, busy, onProbe: () => void act({ action: 'probe' }), onClose: () => setOpen(false), onConnect }),
+        open && h(Panel, { state, busy, act, error, onProbe: () => void act({ action: 'probe' }), onClose: () => setOpen(false), onConnect }),
         h('button', {
-          type: 'button',
-          onClick: () => setOpen((value) => !value),
-          title: `${LABEL[overall] ?? overall} · ${onlineCount}/${peers.length} 台在线${(state?.mailbox?.outbox ?? 0) > 0 ? ` · ${state.mailbox.outbox} 条对端消息` : ''}`,
-          'aria-label': `多设备 DSH 联系：${LABEL[overall] ?? overall}`,
-          'aria-expanded': open,
-          style: {
-            position: 'absolute', inset: 0, padding: 0, border: 0, background: 'transparent',
-            cursor: 'pointer', pointerEvents: 'auto', borderRadius: '50%',
-          },
+          type: 'button', onClick: () => setOpen((value) => !value),
+          title: `${LABEL[overall] ?? overall} · ${onlineCount}/${peers.length} 台在线${badge > 0 ? ` · ${badge} 条待处理` : ''}`,
+          'aria-label': `多设备 DSH 联系：${LABEL[overall] ?? overall}`, 'aria-expanded': open,
+          style: { position: 'absolute', inset: 0, padding: 0, border: 0, background: 'transparent', cursor: 'pointer', pointerEvents: 'auto', borderRadius: '50%' },
         },
           h('svg', { viewBox: '0 0 132 132', width: 132, height: 132, role: 'presentation', style: { display: 'block', overflow: 'visible' } },
             h('defs', null,
@@ -391,29 +379,21 @@ window.__ModuleLoader__.load({
                 h('stop', { offset: '100%', stopColor: coreColor, stopOpacity: 0.55 }),
               ),
             ),
-            // satellites first, so the core sits on top of the connectors
             dots.map(({ peer, x, y }) => {
               const color = COLOR[peer.status] ?? COLOR.unknown
               const alive = peer.status === 'online' || peer.status === 'degraded'
               return h('g', { key: peer.id },
-                h('line', {
-                  x1: 66, y1: 66, x2: x, y2: y,
-                  stroke: color, strokeWidth: 1, strokeDasharray: '2 3',
-                  opacity: alive ? 0.5 : 0.22,
-                }),
+                h('line', { x1: 66, y1: 66, x2: x, y2: y, stroke: color, strokeWidth: 1, strokeDasharray: '2 3', opacity: alive ? 0.5 : 0.22 }),
                 alive && h('circle', { className: 'dsh-peer-ping', cx: x, cy: y, r: 6, fill: 'none', stroke: color, strokeWidth: 1.2 }),
-                h('circle', {
-                  className: 'dsh-peer-sat', cx: x, cy: y, r: 6,
-                  fill: color, opacity: alive ? 1 : 0.45,
-                  style: alive ? { filter: `drop-shadow(0 0 5px ${color})` } : undefined,
-                }),
+                h('circle', { className: 'dsh-peer-sat', cx: x, cy: y, r: 6, fill: color, opacity: alive ? 1 : 0.45,
+                  style: alive ? { filter: `drop-shadow(0 0 5px ${color})` } : undefined }),
               )
             }),
             h('circle', { className: 'dsh-peer-halo', cx: 66, cy: 66, r: 30, fill: coreColor }),
             h('circle', { className: 'dsh-peer-core', cx: 66, cy: 66, r: 26, fill: 'url(#dsh-peer-core-grad)' }),
             h('ellipse', { cx: 58, cy: 56, rx: 9, ry: 6, fill: '#ffffff', opacity: 0.35, transform: 'rotate(-18 58 56)' }),
             error && h('circle', { className: 'dsh-peer-blink', cx: 66, cy: 66, r: 32, fill: 'none', stroke: COLOR.offline, strokeWidth: 1.5, opacity: 0.5 }),
-            h(Badge, { count: state?.mailbox?.outbox ?? 0 }),
+            h(Badge, { count: badge }),
           ),
         ),
       )
@@ -421,8 +401,7 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots'],
-      // Exposed for the offline UI test only; the module loader ignores extra keys.
-      __test: { Orb, Panel, Badge },
+      __test: { Orb, Panel, Badge, RoomBody },
       apply(ctx) {
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
