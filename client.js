@@ -359,7 +359,7 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button',
           onClick: () => setOpen((value) => !value),
-          title: `${LABEL[overall] ?? overall} · ${onlineCount}/${peers.length} 台在线`,
+          title: `${LABEL[overall] ?? overall} · ${onlineCount}/${peers.length} 台在线${(state?.mailbox?.outbox ?? 0) > 0 ? ` · ${state.mailbox.outbox} 条对端消息` : ''}`,
           'aria-label': `多设备 DSH 联系：${LABEL[overall] ?? overall}`,
           'aria-expanded': open,
           style: {
@@ -397,6 +397,13 @@ window.__ModuleLoader__.load({
             h('circle', { className: 'dsh-peer-core', cx: 66, cy: 66, r: 26, fill: 'url(#dsh-peer-core-grad)' }),
             h('ellipse', { cx: 58, cy: 56, rx: 9, ry: 6, fill: '#ffffff', opacity: 0.35, transform: 'rotate(-18 58 56)' }),
             error && h('circle', { className: 'dsh-peer-blink', cx: 66, cy: 66, r: 32, fill: 'none', stroke: COLOR.offline, strokeWidth: 1.5, opacity: 0.5 }),
+            (state?.mailbox?.outbox ?? 0) > 0 && h('g', null,
+              h('circle', { cx: 104, cy: 28, r: 11, fill: '#f87171', stroke: 'var(--dsw-surface-raised, #1c1f24)', strokeWidth: 2 }),
+              h('text', {
+                x: 104, y: 28, textAnchor: 'middle', dominantBaseline: 'central',
+                fontSize: 11, fontWeight: 700, fill: '#ffffff',
+              }, String(Math.min(99, state.mailbox.outbox))),
+            ),
           ),
         ),
       )

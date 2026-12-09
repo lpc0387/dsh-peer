@@ -447,6 +447,9 @@ function createLink(ctx, config) {
 
   /** The aggregate the orb and the panel read: one call, no side effects. */
   async function snapshot() {
+    // Cheap idempotent pump: an open page polls this route, so the mailbox keeps
+    // draining even if the composition disposed the interval after a reload.
+    void drainInbox()
     const records = await readLedger()
     const peerRows = peers.map((peer) => {
       const state = runtime.get(peer.id)
@@ -529,6 +532,11 @@ function createLink(ctx, config) {
       tasks: {
         recent: records.slice(0, 12),
         open: records.filter((record) => record.status !== 'done').length,
+      },
+      mailbox: {
+        outbox: (await readOutbox(200)).length,
+        channelSessionId,
+        fanout: [...channelHandles.keys()],
       },
       ledgerPath,
       updatedAt: new Date().toISOString(),
@@ -652,6 +660,16 @@ function createLink(ctx, config) {
     }
   }
 
+  /** Delete this plugin's own channel session from every workspace bucket. */
+  async function removeStoredChannel() {
+    const root = path.join(dshHome(), 'sessions')
+    let buckets = []
+    try { buckets = await readdir(root) } catch { return }
+    for (const bucket of buckets) {
+      try { await rm(path.join(root, bucket, channelSessionId), { recursive: true, force: true }) } catch { /* absent */ }
+    }
+  }
+
   async function channelAgent() {
     const registry = agentsService()
     if (!registry) throw new Error('这台设备没有 agents 服务')
@@ -662,8 +680,7 @@ function createLink(ctx, config) {
     if (live?.agent) return live
     await clearStaleLock()
     try {
-      // The resume option is `resumeSessionId`, not `sessionId`; passing the wrong
-      // key silently never finds the persisted session.
+      // The resume option is `resumeSessionId`, not `sessionId`.
       const resumed = await registry.resume({
         resumeSessionId: channelSessionId,
         ...(route ? { agentOptions: route } : {}),
@@ -682,7 +699,20 @@ function createLink(ctx, config) {
     // workspace, so the reader answers `session/not-found`.
     const options = { sessionId: channelSessionId, meta: { cwd } }
     if (route) options.agentOptions = route
-    const created = await registry.create(options)
+    let created
+    try {
+      created = await registry.create(options)
+    } catch (error) {
+      // A stored session that cannot resume and cannot be recreated would wedge
+      // the channel forever, so the plugin is the one writer that replaces it.
+      if (/already exists/i.test(String(error?.message ?? ''))) {
+        void stamp('channel.stamp', `replacing corrupt ${channelSessionId}`)
+        await removeStoredChannel()
+        created = await registry.create(options)
+      } else {
+        throw error
+      }
+    }
     if (!created?.agent) throw new Error('创建渠道会话后没有拿到可用句柄')
     channelHandles.set(channelSessionId, created)
     void stamp('channel.stamp', `created ${channelSessionId} route=${route ? `${route.provider}/${route.model}` : 'default'}`)
@@ -746,8 +776,26 @@ function createLink(ctx, config) {
     return { sessionId: channelSessionId, delivered: true }
   }
 
-  /** Drain whatever SSH (or a peer) appended to this Host's inbox. */
+  let draining = false
+
+  /**
+   * Drain whatever SSH (or a peer) appended to this Host's inbox.
+   *
+   * The interval is the primary trigger, but a composition reload can dispose it
+   * without the plugin noticing, so `snapshot()` pumps this too: the orb polls the
+   * state route, which means a page that is open keeps the channel alive.
+   */
   async function drainInbox() {
+    if (draining) return 0
+    draining = true
+    try {
+      return await drainOnce()
+    } finally {
+      draining = false
+    }
+  }
+
+  async function drainOnce() {
     void stamp('drain.stamp', 'tick')
     let text = ''
     try { text = await readFile(inboxFile, 'utf8') } catch { return 0 }
@@ -773,7 +821,16 @@ function createLink(ctx, config) {
     return delivered
   }
 
-  /** Queue a reply for the dialling device, which collects it on its next probe. */
+  /** Messages the other device left for us, newest last. */
+  async function readOutbox(limit = 20) {
+    let text = ''
+    try { text = await readFile(outboxFile, 'utf8') } catch { return [] }
+    const rows = []
+    for (const line of text.split('\n').map((item) => item.trim()).filter(Boolean)) {
+      try { rows.push(JSON.parse(line)) } catch { /* partial line */ }
+    }
+    return rows.slice(-limit)
+  }
   async function replyToPeer({ text, sessionId, to }) {
     const record = { id: `msg-${Date.now().toString(36)}`, at: new Date().toISOString(), text: String(text ?? ''), sessionId: sessionId ?? null, to: to ?? null }
     await mkdir(mailboxDir, { recursive: true })
@@ -1083,6 +1140,7 @@ function createLink(ctx, config) {
     removePeer,
     sayToPeer,
     replyToPeer,
+    readOutbox,
     injectLocal,
     recentSessions,
     drainInbox,
@@ -1408,6 +1466,22 @@ export function apply(ctx, rawConfig) {
       const rows = await link.recentSessions(12)
       if (rows.length === 0) return '没有会话'
       return rows.map((row) => `${row.sessionId}  ${row.workspace}  ${new Date(row.modified).toLocaleString('zh-CN')}`).join('\n')
+    },
+  })
+
+  toolDefinitions.push({
+    name: 'peer_inbox',
+    description: 'Read the messages the other device left for this host (its peer_reply output). Use it to see an answer '
+      + 'without waiting for the next probe to inject it.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { limit: { type: 'number', description: 'How many recent messages to show (default 10).' } },
+    },
+    async execute(args) {
+      const rows = await link.readOutbox(Math.max(1, Math.min(50, Number(args?.limit) ?? 10)))
+      if (rows.length === 0) return '信箱里没有对端消息'
+      return rows.map((row) => `[${row.at}] ${row.text}`).join('\n\n')
     },
   })
 
