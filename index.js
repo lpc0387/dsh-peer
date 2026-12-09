@@ -674,7 +674,7 @@ function createLink(ctx, config) {
 
   /** Live channel agents, kept referenced so nothing collects them. */
   const channelHandles = new Map()
-  const channelSessionId = String(config.channel?.sessionId ?? 'session-peer-channel')
+  let channelSessionId = String(config.channel?.sessionId ?? 'session-peer-channel')
 
   /** The Host's configured default route, when the service exposes one. */
   function defaultRoute() {
@@ -720,14 +720,36 @@ function createLink(ctx, config) {
     }
   }
 
-  /** Delete this plugin's own channel session from every workspace bucket. */
-  async function removeStoredChannel() {
-    const root = path.join(dshHome(), 'sessions')
-    let buckets = []
-    try { buckets = await readdir(root) } catch { return }
-    for (const bucket of buckets) {
-      try { await rm(path.join(root, bucket, channelSessionId), { recursive: true, force: true }) } catch { /* absent */ }
-    }
+  /**
+   * The channel id is a *projection* handle, not user data: when the store keeps a
+   * half-registered entry after a failed resume (create then answers "already exists"
+   * forever), moving to a fresh id is the honest repair. The room transcript lives in
+   * room.jsonl and room-cache.jsonl, so nothing is lost by starting a new mirror session.
+   */
+  async function channelIdFile() {
+    return path.join(mailboxDir, 'channel-id.txt')
+  }
+
+  async function loadChannelId() {
+    try {
+      const stored = (await readFile(await channelIdFile(), 'utf8')).trim()
+      if (stored) return stored
+    } catch { /* first run */ }
+    return String(config.channel?.sessionId ?? 'session-peer-channel')
+  }
+
+  async function storeChannelId(id) {
+    try {
+      await mkdir(mailboxDir, { recursive: true })
+      await writeFile(await channelIdFile(), id, 'utf8')
+    } catch { /* best effort */ }
+  }
+
+  function nextChannelId(current) {
+    const match = /^(.*?)(?:-(\d+))?$/.exec(current)
+    const base = match?.[1] ?? current
+    const index = match?.[2] ? Number(match[2]) + 1 : 2
+    return `${base}-${index}`
   }
 
   /**
@@ -831,23 +853,20 @@ function createLink(ctx, config) {
       created = asAgent(await registry.create(options))
     } catch (error) {
       const text = String(error?.message ?? '')
-      // Two different failures need opposite handling:
-      //  - a validation/corrupt error means the store cannot use the file, so replacing
-      //    it is the only way back;
-      //  - "already owned" means a live handle still holds the id, and deleting the
-      //    directory then wedges the channel in "already exists + lock held" until a
-      //    restart. Never delete in that case.
+      // "already owned" means a live handle holds the id: never touch the directory,
+      // a delete there wedges the channel until a restart.
       if (/already owned|active write handle/i.test(text)) {
         throw new Error(`渠道会话 ${channelSessionId} 的写入锁仍被占用，需要重启 DSH 才能重建`)
       }
+      // "already exists" after a failed resume means the store kept a half-registered
+      // entry that no longer has a file. Deleting the directory used to leave the id
+      // wedged forever, so instead move the mirror to a fresh id — it is a projection
+      // and its history is already in room.jsonl / room-cache.jsonl.
       if (/already exists/i.test(text)) {
-        const corrupt = /failed validation|corrupt|lacks an identified/i.test(resumeFailure ?? '')
-        if (!corrupt) {
-          throw new Error(`渠道会话 ${channelSessionId} 已存在但无法恢复（${resumeFailure ?? text}），需要重启 DSH 才能重建`)
-        }
-        void stamp('channel.stamp', `replacing corrupt ${channelSessionId}`)
-        await removeStoredChannel()
-        created = asAgent(await registry.create(options))
+        channelSessionId = nextChannelId(channelSessionId)
+        await storeChannelId(channelSessionId)
+        void stamp('channel.stamp', `advanced to ${channelSessionId} (previous id was unresumable)`)
+        created = asAgent(await registry.create({ ...options, sessionId: channelSessionId }))
       } else {
         throw error
       }
@@ -1987,6 +2006,9 @@ function createLink(ctx, config) {
     start() {
       stopped = false
       void stamp('start.stamp', `role=${role} peers=${peers.length}`)
+      // A previously advanced channel id must survive restarts, otherwise a repaired
+      // mirror would fall back to the wedged id on the next boot.
+      void loadChannelId().then((id) => { channelSessionId = id })
       void tick()
       loop = setInterval(() => { void tick() }, probeIntervalMs)
       // A conversation should feel prompt, so the inbox is drained often; the
