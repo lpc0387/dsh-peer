@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "title": { "zh": "dsh-peer 官方索引", "en": "dsh-peer index" },
+  "description": {
+    "zh": "多台 DeepSeek Harness 之间的联系层：呼吸球状态、跨设备会话、任务归属路由、共享台账、SSH 派活。",
+    "en": "A multi-device peer link for DeepSeek Harness: status orb, cross-device chat, ownership routing, shared ledger, SSH delegation."
+  },
+  "metadata": {
+    "categories": {
+      "connectivity": { "title": { "zh": "设备互联", "en": "Connectivity" } },
+      "collaboration": { "title": { "zh": "多机协作", "en": "Collaboration" } }
+    },
+    "labels": {
+      "ssh": { "title": { "zh": "SSH 传输", "en": "SSH transport" } },
+      "orb": { "title": { "zh": "悬浮球", "en": "Floating orb" } },
+      "no-open-port": { "title": { "zh": "不开新端口", "en": "No new open port" } }
+    },
+    "sortKeys": {
+      "stars": { "title": { "zh": "热度", "en": "Popularity" }, "order": "desc" }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-peer",
+      "title": { "zh": "dsh-peer 多设备联系", "en": "dsh-peer multi-device link" },
+      "description": {
+        "zh": "把多台 DSH 连成链式网络：右下角呼吸球显示链路状态，专用渠道会话来两个 agent 直接对话（身份由 source.kind 区分），按能力标签裁决任务归属，共享任务台账，SSH 派活到对端 headless。接入新设备只需输入 IP，插件会自动装 DSH、装自己并重启对端。",
+        "en": "Link several DSH installs into a chain: a floating orb shows link state, a dedicated channel session lets the two agents talk (identity comes from source.kind), per-device tags decide task ownership, a shared ledger tracks work, and peer_delegate runs a task on the peer's headless agent. Connecting a new device only needs an IP: it installs DSH, installs this plugin and restarts the target."
+      },
+      "icon": "https://raw.githubusercontent.com/lpc0387/dsh-peer/main/icon.svg",
+      "author": "lpc",
+      "homepage": "https://github.com/lpc0387/dsh-peer",
+      "repository": { "url": "https://github.com/lpc0387/dsh-peer" },
+      "metadata": {
+        "category": "connectivity",
+        "keywords": ["deepseek-harness", "multi-device", "agent-collaboration", "ssh", "task-routing", "floating-orb"],
+        "labels": ["ssh", "orb", "no-open-port"],
+        "sortKeys": { "stars": 0 }
+      },
+      "versions": [
+        {
+          "version": "0.2.0",
+          "publishTimestamp": 1796870400,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lpc0387/dsh-peer",
+            "commit": "46464dfe166462ab88e07a05bb4213bac1de734a",
+            "path": "."
+          },
+          "engines": { "dsh": ">=0.2.2-rc.1" }
+        }
+      ]
+    }
+  ]
+}
