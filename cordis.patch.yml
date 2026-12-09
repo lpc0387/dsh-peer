@@ -1,0 +1,6 @@
+# dsh-peer ships one row with no device list: every installation is configured in
+# its own profile patch, so the same bundle works on a desktop and on a web host.
+- insert:
+    - id: dsh-peer
+      name: '@local/dsh-peer'
+      config: {}

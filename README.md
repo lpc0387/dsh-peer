@@ -1,0 +1,75 @@
+# dsh-peer — 多设备 DSH 联系
+
+把多台跑着 DeepSeek Harness 的机器连成一张**链式网络**：每台设备都有自己的一份记忆、工作区和会话，
+所以这里解决的核心问题是 **"这件事该在哪台设备上做"**，外加一颗 **悬浮呼吸球** 让你一眼看到所有链路状态。
+
+- **呼吸球**：右下角常驻，中心球是本机，周围卫星点是各台对端；绿色在线、琥珀延迟偏高、红色离线、灰色未配置。
+- **接入即装**：在面板里输入对方 IP，插件会 SSH 过去、检测 dsh（没有就装）、把**同一个插件**装进对方的 DSH profile、
+  重启或拉起对方的 dsh，然后复核链路。装好后对方也有同样的球，并可以继续接下一台——形成链。
+- **任务归属**：每台设备带一组 `tags`（能力关键词），`peer_route` 用它们判断任务归谁；
+  跨两台以上无法判定时返回 `ask`，不瞎猜。
+- **共享台账**：`peer_task` 维护一份 JSONL 任务台账，每次探测会跟对端互相镜像，双方看到同一份进度。
+- **派活**：`peer_delegate` 通过 SSH 在对端跑 `dsh --profile headless`，用对端自己的记忆与工具执行；
+  传同一个 `sessionId` 可以接着上一轮聊。
+- **对端也看得见你**：本机每次探测都会往对端写一份心跳，对端的球据此显示"拨入设备在线"。
+
+## 安装
+
+本仓库就是插件包本体（`dsh.bundle` + `dsh.client`），两种装法：
+
+```bash
+# 1. 从本机目录链接进 profile（开发用）
+#    package.json: "dependencies": { "@local/dsh-peer": "link:/path/to/dsh-peer" }
+#    dsh.profile.bundles 里追加 "@local/dsh-peer"
+
+# 2. 或者让别的设备替你装：装好本机后，在面板输入对方 IP，或让 agent 调 peer_connect
+```
+
+装完 **重启一次 DSH**（客户端半边只在页面引导时加载）。之后球出现在右下角。
+
+## 配置
+
+放在 profile 的 `cordis.patch.yml` 里，按 id 覆盖插件行：
+
+```yaml
+- id: dsh-peer
+  name: "@local/dsh-peer"
+  config:
+    role: local                     # local：主动拨号；server：被拨入（靠心跳显示对端）
+    self:
+      name: 工作机
+      tags: [本机, 桌面, 截图, 微信, 浏览器, 下载, Excel]
+    peers:
+      - id: seat-hub
+        name: 机房服务器
+        host: hub.example.com
+        user: root
+        port: 22
+        keyPath: ""                 # 私钥路径，空则用 ssh 默认/agent
+        dshHome: ""                 # 对端 DSH_HOME，空则 ~/.dsh
+        dshBin: dsh
+        workspace: ""               # 派活时的工作目录
+        tags: [服务器, 部署, nginx, 域名, 证书, 定时任务, 日志]
+    probeIntervalMs: 30000
+```
+
+面板里接入的新设备会写进 `$DSH_HOME/peer/peers.json`，与上面的列表合并（按 id 去重），重启后仍在。
+
+## 工具
+
+| 工具 | 用途 |
+|---|---|
+| `peer_status` | 所有设备的状态、延迟、版本、未完成任务 |
+| `peer_connect` | 按 IP 接入一台设备：SSH → 装 dsh（缺失时）→ 装插件 → 重启/拉起 → 复核 |
+| `peer_route` | 判断任务归属，返回设备与命中关键词 |
+| `peer_delegate` | 在对端执行任务并取回结论，可传 `sessionId` 续聊 |
+| `peer_task` | 台账：list / create / update |
+
+## 已知限制
+
+- **SSH 是唯一通道**：需要 SSH 可达与凭据；不支持没有 SSH 的设备。所有流量走 22，不新开公网端口。
+- **对端重启不确定**：只有识别到 systemd 服务时才会自动重启；否则插件已装好，需要手动重启对端 dsh 才看得到球。
+- **自动安装 dsh 依赖 node/npm**：对端没有 Node 时会停下来报错，不会去动系统包管理器。
+- **权限**：`peer_delegate` 固定 `--approval-policy never`，不会弹人工确认；对端能做什么由它自己的 profile 与 sandbox 决定。
+- **链的深度**：球上直接显示一跳（对端），对端的心跳里会带它的下级列表，用于展示下一跳；再深不递归。
+- **路径放大**：Windows 的私钥路径要写成 `C:/Users/...` 形式，避免 ssh 把反斜杠当转义。

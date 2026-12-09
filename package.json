@@ -1,0 +1,32 @@
+{
+  "name": "@local/dsh-peer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Two-machine DSH peer link: a floating breathing orb for link status, ownership routing for where a task belongs, a shared task ledger, and SSH task delegation.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "install.mjs",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  }
+}
