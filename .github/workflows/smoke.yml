@@ -1,0 +1,26 @@
+name: smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: host half (routes, tools, output contract, routing)
+        run: node smoke.mjs .
+
+      - name: client half (registers into shell.overlay)
+        run: node smoke-client.mjs .
+
+      - name: market index is still valid
+        run: node scripts/check-index.mjs

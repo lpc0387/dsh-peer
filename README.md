@@ -111,6 +111,30 @@ node install.mjs --home ~/.dsh --profile desktop
 
 装好后球出现在右下角。之后**接入新设备不用再改配置**——在面板里填 IP，或者让 agent 调 `peer_connect`。
 
+## 🛒 从插件市场安装
+
+本仓库自带一份 **format 1 的插件索引**（[`index.json`](index.json)，已用 DSH 的
+`parseMarketIndex` 校验通过），可以直接加进 Discover：
+
+1. **设置 → 插件 → Discover → 添加索引**
+2. 填入 `https://raw.githubusercontent.com/lpc0387/dsh-peer/main/index.json`
+3. 搜索 `dsh-peer` → 安装
+
+该索引里这一版的安装目标是一个 Git 源（不需要 npm 账号）：
+
+```
+git+https://github.com/lpc0387/dsh-peer.git#<pinned commit>
+```
+
+也可以直接命令行装：
+
+```bash
+dsh plugin --profile <profile> add "git+https://github.com/lpc0387/dsh-peer.git#<commit>"
+```
+
+> 想让它出现在更大众的市场里，需要发布到 npm（`dsh plugin … add dsh-peer`）；
+> 插件索引只要求一个可访问的 HTTPS JSON，所以自建/第三方索引都能收它。
+
 ## 🔧 工作原理
 
 ```mermaid

@@ -1,0 +1,56 @@
+name: Bug report
+description: 某个功能坏了，或行为与文档不符
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先看看 README 的「故障排查」一节——常见错误码都在那里。贴日志时请去掉私钥、IP、token。
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 期望的结果 vs 实际的结果
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 在 profile 里配置 peers
+        2. 重启 dsh
+        3. 调用 peer_say / 打开球
+    validations:
+      required: true
+  - type: input
+    id: dsh
+    attributes:
+      label: DSH 版本
+      placeholder: 0.2.2-rc.5
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 平台
+      options:
+        - Windows（桌面版）
+        - Linux（dsh web）
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: 本机 `%USERPROFILE%\.dsh-peer\*.stamp`、对端 `~/dsh-web.log`、或会话里的报错原文
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 自查
+      options:
+        - label: 已重启过 DSH（Host 半边改了必须重启）
+        - label: 已确认 SSH 能手工连通（`ssh -i <key> user@host true`）
