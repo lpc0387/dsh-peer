@@ -1264,7 +1264,9 @@ function createLink(ctx, config) {
   function appendRoom(entry) {
     if (!hubRoom) throw new Error('本机不是 hub')
     const from = entry.from ?? { kind: 'human', human: humanId, seat: seatId }
-    if (entry.kind_of_message === 'delegate' && from.kind === 'device') {
+    // `delegate` and `task` both wake the target, so both are command power: a device
+    // must not reach either one without a grant, or the approval card is decorative.
+    if ((entry.kind_of_message === 'delegate' || entry.kind_of_message === 'task') && from.kind === 'device') {
       const target = (entry.to ?? [])[0]
       const grant = hubRoom.findGrant({ grantee: from.seat, target, scope: entry.thread ? `thread:${entry.thread}` : undefined })
       if (!grant) {
