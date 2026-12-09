@@ -317,11 +317,19 @@ window.__ModuleLoader__.load({
               value: target, onChange: (event) => setTarget(event.target.value),
               'aria-label': '消息目标设备',
               style: {
-                height: 26, fontSize: 11.5, borderRadius: 7, padding: '0 4px', color: 'inherit',
-                background: 'rgba(128,128,128,0.14)',
+                height: 26, fontSize: 11.5, borderRadius: 7, padding: '0 4px',
+                // Native popups ignore the page theme: pin both colors so the list is
+                // never light-on-light or dark-on-dark.
+                color: 'var(--dsw-text-primary, #e6e8eb)',
+                background: 'var(--dsw-surface-raised, #1c1f24)',
+                colorScheme: 'dark',
                 border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))',
               },
-            }, targetOptions.map((option) => h('option', { key: option.value, value: option.value }, option.text))),
+            }, targetOptions.map((option) => h('option', {
+              key: option.value,
+              value: option.value,
+              style: { color: 'var(--dsw-text-primary, #e6e8eb)', background: 'var(--dsw-surface-raised, #1c1f24)' },
+            }, option.text))),
             h('input', {
               value: draft, onChange: onDraftChange,
               onKeyDown: (event) => {

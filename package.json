@@ -1,8 +1,8 @@
 {
   "name": "dsh-peer-link",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": false,
-  "description": "Two-machine DSH peer link: a floating breathing orb for link status, ownership routing for where a task belongs, a dedicated cross-device chat channel, a shared task ledger, and SSH delegation.",
+  "description": "Multi-device DSH chat room: a floating breathing orb, one shared room with global seq, mention routing with ordered delivery, a blocking approval card for device-to-device commands, per-device read-only mirror sessions, a shared task ledger, and SSH delegation.",
   "type": "module",
   "license": "MIT",
   "publishConfig": {
@@ -16,6 +16,7 @@
     "dsh-plugin",
     "deepseek-harness",
     "multi-device",
+    "chat-room",
     "agent-collaboration",
     "ssh"
   ],
@@ -26,6 +27,7 @@
   },
   "files": [
     "index.js",
+    "room.js",
     "client.js",
     "install.mjs",
     "awareness.md",
