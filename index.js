@@ -550,20 +550,35 @@ function createLink(ctx, config) {
     else if (offline > 0 || degraded > 0) overall = 'partial'
     else overall = 'online'
 
+    // The local Host is a device like any other. Only the person is a separate kind
+    // (`from.kind = "human"` in the room); this row is here so the roster and the
+    // target picker never hide the machine you are typing from.
+    const selfRow = {
+      id: seatId,
+      name: `${self.name}`,
+      host: '127.0.0.1',
+      status: 'online',
+      latencyMs: 0,
+      version: bundleVersion(),
+      openTasks: localCounts.todo + localCounts.doing + localCounts.blocked,
+      self: true,
+    }
+    const devices = [selfRow, ...peerRows]
+
     return {
       ok: true,
       role,
-      self: { name: self.name, tags: self.tags, tasks: localCounts },
+      self: { name: self.name, tags: self.tags, seat: seatId, human: humanId, tasks: localCounts },
       overall,
       counts: {
-        total: peerRows.length,
-        configured: configured.length,
-        online,
+        total: devices.length,
+        configured: configured.length + 1,
+        online: online + 1,
         degraded,
         offline,
         unconfigured: peerRows.length - configured.length,
       },
-      peers: peerRows,
+      peers: devices,
       routes: routingTable().map((row) => ({
         owner: row.owner,
         ownerName: row.ownerName,
@@ -1205,9 +1220,13 @@ function createLink(ctx, config) {
       maxSeq = Math.max(maxSeq, seq)
       if (gap) continue
       if (!addressedTo(row, seatId)) continue
-      // Never echo a seat's own utterance back into its own session: that would spend
-      // a turn on the message the person just typed in this seat's own panel.
-      if (row.from?.seat === seatId) continue
+      // A broadcast is never echoed back to its own seat, but an explicit message from
+      // the person to this very seat (they picked "本机" in their own panel) is a real
+      // request and must wake the agent here.
+      if (row.from?.seat === seatId) {
+        const explicitSelf = (row.to ?? []).includes(seatId) && !(row.to ?? []).includes('@all')
+        if (!(explicitSelf && row.from?.kind === 'human')) continue
+      }
       // Wake policy: only a human message, or an explicitly delegated/task row, may
       // spend a turn here. A device's chat/reply to a person is mirrored for display
       // but must not wake another device's agent — otherwise two agents ping-pong.

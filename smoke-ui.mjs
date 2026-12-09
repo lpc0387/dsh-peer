@@ -46,7 +46,7 @@ const state = {
   overall: 'online',
   counts: { total: 2, configured: 2, online: 2, degraded: 0, offline: 0, unconfigured: 0 },
   peers: [
-    { id: 'seat-a', name: '工作机', host: '127.0.0.1', status: 'online', latencyMs: 1, version: '0.2.2-rc.5', openTasks: 0 },
+    { id: 'seat-a', name: '工作机', host: '127.0.0.1', status: 'online', latencyMs: 0, version: '0.2.0', openTasks: 0, self: true },
     { id: 'seat-hub', name: '机房服务器', host: 'hub.example.com', status: 'online', latencyMs: 38, version: '0.2.2-rc.1', openTasks: 1 },
   ],
   routes: [{ ownerName: '机房服务器', why: '部署', keywords: ['nginx', '证书'] }],
@@ -87,6 +87,8 @@ const checks = [
   ['target selector present', selects === 1],
   ['target options carry the seat', text.includes('机房服务器')],
   ['send button', text.includes('发送')],
+  ['local device offered as a target', text.includes('工作机（本机）')],
+  ['@all shows the honest wake count', text.includes('唤醒 1 台')],
   ['footnote', text.includes('身份由通道决定')],
 ]
 

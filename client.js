@@ -168,6 +168,8 @@ window.__ModuleLoader__.load({
       const messages = room?.messages ?? []
       const pending = room?.pending ?? []
       const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
+      // A broadcast never wakes the sender's own seat, so the honest cost is one less.
+      const wakeCount = Math.max(0, onlineCount - 1)
 
       useEffect(() => {
         if (messages.length === 0) return
@@ -188,10 +190,13 @@ window.__ModuleLoader__.load({
       const decide = useCallback((seq, decision) => { void act({ action: 'room-decide', seq, decision }) }, [act])
 
       const targetOptions = useMemo(() => {
-        const options = [{ value: '@all', text: `@all（唤醒 ${onlineCount} 台 · 约 ${onlineCount} 回合）` }]
-        for (const peer of peers) options.push({ value: peer.id, text: peer.name ?? peer.id })
+        const options = []
+        for (const peer of peers) {
+          options.push({ value: peer.id, text: peer.self ? `${peer.name}（本机）` : (peer.name ?? peer.id) })
+        }
+        options.push({ value: '@all', text: `@all（唤醒 ${wakeCount} 台 · 约 ${wakeCount} 回合）` })
         return options
-      }, [peers, onlineCount])
+      }, [peers, wakeCount])
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } },
         h('div', { className: 'dsh-peer-room', style: { flex: '1 1 auto', overflowY: 'auto', padding: '8px 12px 4px', minHeight: 120 } },
@@ -258,6 +263,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', gap: 7, alignItems: 'center' } },
             h('span', { style: { width: 8, height: 8, borderRadius: '50%', background: COLOR[peer.status] ?? COLOR.unknown } }),
             h('span', { style: { fontSize: 12, fontWeight: 600 } }, peer.name ?? peer.id),
+            peer.self && h('span', { style: chip('#34d399') }, '本机'),
             h('span', { style: { flex: '1 1 auto' } }),
             h('span', { style: { fontSize: 10, opacity: 0.6 } }, TASK_LABEL[peer.status] ?? peer.status),
           ),
