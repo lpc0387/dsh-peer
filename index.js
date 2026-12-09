@@ -608,6 +608,16 @@ function createLink(ctx, config) {
     try { return ctx.get('agents') } catch { return undefined }
   }
 
+  /** Observability: prove a loop really ran, without needing an authenticated route. */
+  async function stamp(name, detail) {
+    try {
+      await mkdir(mailboxDir, { recursive: true })
+      await writeFile(path.join(mailboxDir, name), `${new Date().toISOString()} ${detail ?? ''}\n`, 'utf8')
+    } catch {
+      // A stamp is never worth failing over.
+    }
+  }
+
   /** Newest sessions on this Host, so a message can name its target. */
   async function recentSessions(limit = 8) {
     const root = path.join(dshHome(), 'sessions')
@@ -653,6 +663,7 @@ function createLink(ctx, config) {
 
   /** Drain whatever SSH (or a peer) appended to this Host's inbox. */
   async function drainInbox() {
+    void stamp('drain.stamp', 'tick')
     let text = ''
     try { text = await readFile(inboxFile, 'utf8') } catch { return 0 }
     const lines = text.split('\n').map((line) => line.trim()).filter(Boolean)
@@ -990,6 +1001,7 @@ function createLink(ctx, config) {
     drainInbox,
     start() {
       stopped = false
+      void stamp('start.stamp', `role=${role} peers=${peers.length}`)
       void tick()
       loop = setInterval(() => { void tick() }, probeIntervalMs)
       // A conversation should feel prompt, so the inbox is drained often; the
