@@ -32,7 +32,9 @@ jobs:
         run: node smoke-answer.mjs .
 
       - name: seat directory is readable by a spoke
-        run: node smoke-seats.mjs . || echo "skipped: needs a reachable hub"
+        # No hub is reachable from CI, so this one is best effort. Keep the fallback
+        # free of a colon-space: a plain scalar cannot contain one.
+        run: node smoke-seats.mjs . || echo "skipped - needs a reachable hub"
 
       - name: client half (registers into shell.overlay)
         run: node smoke-client.mjs .
