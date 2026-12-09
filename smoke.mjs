@@ -47,6 +47,20 @@ console.log('inject          :', JSON.stringify(mod.inject))
 console.log('routes          :', routes.map((route) => `${route.kind} ${route.path}`).join(' | '))
 console.log('tools           :', tools.map((tool) => tool.name).join(', '))
 
+// dsh 0.2.2-rc.1 rejects a tool that does not declare output.render; rc.5 accepts
+// it. Enforce the stricter contract here so a regression shows up offline.
+let contract = 0
+for (const tool of tools) {
+  if (tool.output === undefined
+    || typeof tool.output !== 'object'
+    || typeof tool.output.render !== 'function'
+    || typeof tool.output.schema !== 'object') {
+    console.error(`contract: tool "${tool.name}" has no usable output { schema, render }`)
+    contract += 1
+  }
+}
+console.log('output contract :', contract === 0 ? 'ok' : `${contract} broken`)
+
 // The state route must answer a plain GET with the aggregate snapshot.
 const state = routes.find((route) => route.path.endsWith('/state'))
 const chunks = []

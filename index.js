@@ -1095,9 +1095,23 @@ export function apply(ctx, rawConfig) {
     },
   })
 
+  // Every tool must declare an output contract. dsh 0.2.2-rc.1 throws when
+  // output.render is missing, while rc.5 renders plain strings by default, so the
+  // portable form is an explicit string schema plus one shared renderer.
+  const TEXT_OUTPUT = {
+    schema: { type: 'string' },
+    render: (_args, value) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
+  }
+  for (const definition of toolDefinitions) {
+    if (definition.output === undefined) definition.output = TEXT_OUTPUT
+  }
+
   try {
     ctx.effect(() => toolDefinitions.map((definition) => ctx.tools.register(definition)), 'dsh-peer: tools')
   } catch (error) {
-    ctx.logger?.warn?.(`dsh-peer: 工具注册失败：${error instanceof Error ? error.message : String(error)}`)
+    const message = `dsh-peer: 工具注册失败：${error instanceof Error ? error.message : String(error)}`
+    // stdout reaches the service log, where a silent failure would otherwise hide.
+    try { console.error(message) } catch { /* no console available */ }
+    ctx.logger?.warn?.(message)
   }
 }
