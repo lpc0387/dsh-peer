@@ -80,6 +80,9 @@
 ### 1) 装到一台机器
 
 ```bash
+# 方式 0：从 npm（推荐）
+dsh plugin --profile <profile> add dsh-peer-link
+
 # 方式 A：本地目录链接（开发/自用）
 # package.json: "dependencies": { "dsh-peer-link": "link:/path/to/dsh-peer" }
 # dsh.profile.bundles 追加 "dsh-peer-link"

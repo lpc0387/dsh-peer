@@ -21,7 +21,7 @@
   },
   "plugins": [
     {
-      "name": "dsh-peer",
+      "name": "dsh-peer-link",
       "title": { "zh": "dsh-peer 多设备联系", "en": "dsh-peer multi-device link" },
       "description": {
         "zh": "把多台 DSH 连成链式网络：右下角呼吸球显示链路状态，专用渠道会话来两个 agent 直接对话（身份由 source.kind 区分），按能力标签裁决任务归属，共享任务台账，SSH 派活到对端 headless。接入新设备只需输入 IP，插件会自动装 DSH、装自己并重启对端。",
@@ -40,12 +40,8 @@
       "versions": [
         {
           "version": "0.2.0",
-          "publishTimestamp": 1796870400,
-          "source": {
-            "type": "git",
-            "url": "https://github.com/lpc0387/dsh-peer",
-            "commit": "46464dfe166462ab88e07a05bb4213bac1de734a"
-          },
+          "publishTimestamp": 1796832122,
+          "source": { "type": "npm" },
           "engines": { "dsh": ">=0.2.2-rc.1" }
         }
       ]

@@ -1,0 +1,44 @@
+name: publish
+
+# Publishes on a tag push, and on demand. Uses npm trusted publishing (OIDC) once
+# the package is configured to trust this repository + workflow; the first release
+# has to be pushed with a token, before trusted publishing exists.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Pack only, do not publish
+        type: boolean
+        default: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: gates
+        run: |
+          node smoke.mjs .
+          node smoke-client.mjs .
+          node scripts/check-index.mjs
+
+      - name: publish
+        if: ${{ !inputs.dry-run }}
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: dry run
+        if: ${{ inputs.dry-run }}
+        run: npm pack --dry-run
