@@ -116,6 +116,14 @@ check('hub decide answers JSON for an unknown seq', hubDecide.json !== null && h
 check('hub decide failure names the missing approval',
   /找不到待审/.test(String(hubDecide.json?.error?.message ?? '')) || /找不到待审/.test(hubDecide.text))
 
+// A second online seat, so broadcast and ordered delivery can be told apart.
+const seatsFile = path.join(tmp, '.dsh-peer', 'room', 'seats.json')
+const seatList = JSON.parse(fs.readFileSync(seatsFile, 'utf8'))
+if (!seatList.some((seat) => seat.seat === 'seat-b')) {
+  seatList.push({ seat: 'seat-b', name: '测试机', online: true, at: new Date().toISOString() })
+  fs.writeFileSync(seatsFile, JSON.stringify(seatList, null, 2))
+}
+
 const say = await call(hubAction, 'POST', { action: 'room-say', to: ['@all'], text: 'hello room' })
 check('hub room-say writes a row and returns its seq', say.status === 200 && Number(say.json?.seq) >= 1)
 if (!(say.status === 200 && Number(say.json?.seq) >= 1)) console.log('   say ->', say.status, say.text.slice(0, 200))
@@ -123,6 +131,25 @@ if (!(say.status === 200 && Number(say.json?.seq) >= 1)) console.log('   say ->'
 const after = await call(hubRoutes.find((route) => route.path.endsWith('/state')), 'GET')
 check('the written row shows up in the hub state', (after.json?.room?.messages ?? []).some((row) => row.text === 'hello room'))
 check('the hub state carries the seat directory', (after.json?.room?.seats ?? []).some((seat) => seat.seat === 'seat-hub'))
+
+// @all broadcasts to every seat in one row and opens no ordered queue.
+const broadcastRow = (after.json?.room?.messages ?? []).filter((row) => row.text === 'hello room').pop()
+check('@all is one broadcast row addressed to every seat',
+  broadcastRow?.broadcast === true && (broadcastRow?.to ?? []).length >= 2)
+check('@all rows carry no ordered group', broadcastRow?.group === undefined)
+check('@all leaves no dispatch queue',
+  !fs.existsSync(path.join(tmp, '.dsh-peer', 'room-dispatch.json')))
+
+// Explicit mentions keep the ordered behaviour: one row now, the rest queued.
+const orderedSay = await call(hubAction, 'POST', { action: 'room-say', to: ['seat-hub', 'seat-b'], text: 'ordered hello' })
+check('explicit mentions write one row and a queue', orderedSay.status === 200)
+const afterOrdered = await call(hubRoutes.find((route) => route.path.endsWith('/state')), 'GET')
+const orderedRows = (afterOrdered.json?.room?.messages ?? []).filter((row) => row.text === 'ordered hello')
+check('explicit mentions are grouped, part 1 of 2',
+  orderedRows.length === 1 && Boolean(orderedRows[0]?.group) && orderedRows[0]?.part === 1 && orderedRows[0]?.parts === 2)
+const queueFile = path.join(tmp, '.dsh-peer', 'room-dispatch.json')
+check('the second seat waits in the dispatch queue',
+  fs.existsSync(queueFile) && (JSON.parse(fs.readFileSync(queueFile, 'utf8')).remaining ?? []).includes('seat-b'))
 
 let failed = 0
 for (const [name, ok] of checks) {

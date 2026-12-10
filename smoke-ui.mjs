@@ -25,7 +25,7 @@ const plugin = entry.factory((name) => {
   if (name === 'react') return React
   throw new Error(`unexpected require(${name})`)
 })
-const { Panel, Badge } = plugin.__test
+const { Panel, Badge, orbFrame } = plugin.__test
 
 function walk(node, out = { text: [], tags: [], attrs: [] }) {
   if (node === null || node === undefined || node === false) return out
@@ -96,7 +96,7 @@ const checks = [
   ['local device offered as a target', text.includes('工作机（本机）')],
   ['room-only seat appears as a device', text.includes('测试机')],
   ['room-only seat is offered as a target', tree.attrs.some((attrs) => attrs.value === 'seat-b')],
-  ['@all shows the honest wake count', text.includes('唤醒 2 台')],
+  ['@all is described as a broadcast to every seat', text.includes('@all 是广播') && text.includes('同时被唤醒')],
   ['footnote', text.includes('身份由通道决定')],
 ]
 
@@ -115,6 +115,17 @@ const empty = walk(Panel({
   busy: false, act: async () => ({}), error: null, onProbe: () => {}, onClose: () => {},
 }))
 checks.push(['empty room explains itself', empty.text.join(' ').includes('还没有收到房间消息')])
+
+// The orb becomes a slim edge tab so it stops covering the composer on a phone.
+const dockRight = orbFrame('right', 1280)
+checks.push(['docked tab hugs the right edge', dockRight.docked && dockRight.style.right === -6])
+checks.push(['docked tab leaves a tappable 34px', dockRight.visible === 34])
+const dockLeft = orbFrame('left', 1280)
+checks.push(['docked tab can sit on the left', dockLeft.style.left === -6 && dockLeft.style.right === undefined])
+const phone = orbFrame(null, 390)
+checks.push(['undocked orb shrinks on a narrow viewport', !phone.docked && phone.style.width === 96])
+const desktop = orbFrame(null, 1440)
+checks.push(['undocked orb keeps 132px on desktop', desktop.style.width === 132])
 
 let failed = 0
 for (const [name, ok] of checks) {

@@ -180,7 +180,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { flex: '1 1 auto' } }),
             tag && h('span', { style: { fontSize: 9.5, opacity: 0.7, border: '1px solid currentColor', borderRadius: 5, padding: '0 4px' } }, tag),
             h('span', { style: { fontSize: 9.5, opacity: 0.55, whiteSpace: 'nowrap' } }, `#${row.seq}${time ? ` · ${time}` : ''}`),
-            spread && h('span', { style: { fontSize: 9.5, opacity: 0.5, whiteSpace: 'nowrap' } }, `· 顺序发 ${spread}`),
+            spread && h('span', { style: { fontSize: 9.5, opacity: 0.5, whiteSpace: 'nowrap' } }, `· ${spread}`),
           ),
           h('div', { style: { fontSize: 12.5, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, row.text ?? ''),
         ),
@@ -392,7 +392,9 @@ window.__ModuleLoader__.load({
               row,
               mine: row.from?.seat === room?.seat,
               human: room?.human,
-              spread: Number(row.parts) > 1 ? `${row.parts} 台` : null,
+              spread: row.broadcast
+                ? `广播 ${(row.to ?? []).length} 台`
+                : (Number(row.parts) > 1 ? `顺序发 ${row.parts} 台` : null),
             })
           }),
           error && h('div', { style: { fontSize: 11, color: '#f87171', paddingTop: 6 } }, `状态读取失败：${error}`),
@@ -473,8 +475,8 @@ window.__ModuleLoader__.load({
           ),
           h('div', { style: { fontSize: 9.5, opacity: 0.5 } },
             target === '@all'
-              ? `将唤醒 ${wakeCount} 台（共 ${peers.length} 台，不含本机）· 约 ${wakeCount} 回合 · 身份由通道决定`
-              : 'Enter 发送 · Shift+Enter 换行 · 身份由通道决定'),
+              ? `@all 是广播：一次投递到全部 ${peers.length} 台（含本机），各台同时被唤醒 · 身份由通道决定`
+              : 'Enter 发送 · Shift+Enter 换行 · 多台按 @ 顺序逐台投递 · 身份由通道决定'),
         ),
       )
     }
@@ -567,9 +569,73 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Where the orb sits. Undocked it is the 132px breathing ball in the corner; docked it
+     * becomes a 40px tab hugging the edge, leaving 34px visible — enough to tap, small
+     * enough that it stops covering the composer and the approval buttons on a phone.
+     */
+    function orbFrame(dock, viewport) {
+      if (dock === 'left' || dock === 'right') {
+        return {
+          docked: true,
+          style: {
+            position: 'fixed',
+            top: '50%',
+            transform: 'translateY(-50%)',
+            [dock]: -6,
+            width: 40,
+            height: 108,
+            zIndex: 40,
+            pointerEvents: 'none',
+          },
+          visible: 34,
+        }
+      }
+      const narrow = Number(viewport ?? 1280) < 640
+      return {
+        docked: false,
+        style: {
+          position: 'fixed',
+          right: 20,
+          bottom: narrow ? 22 : 18,
+          width: narrow ? 96 : 132,
+          height: narrow ? 96 : 132,
+          zIndex: 40,
+          pointerEvents: 'none',
+        },
+        visible: narrow ? 96 : 132,
+      }
+    }
+
     function Orb() {
       const { state, error, busy, load, act } = useLink()
       const [open, setOpen] = useState(false)
+      // On a phone the ball starts docked: that is where it used to cover the composer.
+      const [dock, setDock] = useState(() => (Number(globalThis.innerWidth ?? 1280) < 640 ? 'right' : null))
+      const drag = useRef(null)
+      const [dragging, setDragging] = useState(false)
+
+      const onPointerDown = (event) => {
+        drag.current = { x: Number(event?.clientX ?? 0), y: Number(event?.clientY ?? 0), moved: false }
+      }
+      const onPointerMove = (event) => {
+        const start = drag.current
+        if (!start) return
+        const dx = Math.abs(Number(event?.clientX ?? 0) - start.x)
+        const dy = Math.abs(Number(event?.clientY ?? 0) - start.y)
+        if (dx + dy > 6 && !start.moved) { start.moved = true; setDragging(true) }
+      }
+      const onPointerUp = (event) => {
+        const start = drag.current
+        drag.current = null
+        setDragging(false)
+        if (!start?.moved) return
+        const x = Number(event?.clientX ?? 0)
+        const width = Number(globalThis.innerWidth ?? 1280)
+        if (x < 64) { setDock('left'); setOpen(false) }
+        else if (x > width - 64) { setDock('right'); setOpen(false) }
+        else setDock(null)
+      }
 
       const onConnect = useCallback(async (payload) => {
         const body = await act({ action: 'connect', ...payload })
@@ -597,46 +663,84 @@ window.__ModuleLoader__.load({
       const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
       const badge = (state?.mailbox?.outbox ?? 0) + (state?.room?.pending ?? []).length
 
-      return h('div', { style: { position: 'fixed', right: 20, bottom: 18, width: 132, height: 132, zIndex: 40, pointerEvents: 'none' } },
+      const frame = orbFrame(dock, globalThis.innerWidth)
+      const docked = frame.docked
+      const size = frame.visible
+      const tabColor = coreColor
+
+      return h('div', { style: frame.style },
         h('style', null, STYLE),
-        open && h(Panel, { state, busy, act, error, onProbe: () => void act({ action: 'probe' }), onClose: () => setOpen(false), onConnect }),
+        !docked && open && h(Panel, { state, busy, act, error, onProbe: () => void act({ action: 'probe' }), onClose: () => setOpen(false), onConnect }),
         h('button', {
-          type: 'button', onClick: () => setOpen((value) => !value),
-          title: `${LABEL[overall] ?? overall} · ${onlineCount}/${peers.length} 台在线${badge > 0 ? ` · ${badge} 条待处理` : ''}`,
-          'aria-label': `多设备 DSH 联系：${LABEL[overall] ?? overall}`, 'aria-expanded': open,
-          style: { position: 'absolute', inset: 0, padding: 0, border: 0, background: 'transparent', cursor: 'pointer', pointerEvents: 'auto', borderRadius: '50%' },
+          type: 'button',
+          onClick: () => {
+            // A docked tab restores the ball first; the next tap opens the room.
+            if (docked) { setDock(null); return }
+            setOpen((value) => !value)
+          },
+          onPointerDown,
+          onPointerMove,
+          onPointerUp,
+          title: docked
+            ? '已吸边隐藏 · 点击展开呼吸球'
+            : `${LABEL[overall] ?? overall} · ${onlineCount}/${peers.length} 台在线${badge > 0 ? ` · ${badge} 条待处理` : ''}（拖到屏幕边缘可吸边隐藏）`,
+          'aria-label': docked ? '展开多设备 DSH 联系' : `多设备 DSH 联系：${LABEL[overall] ?? overall}`,
+          'aria-expanded': open,
+          style: {
+            position: 'absolute', inset: 0, padding: 0, border: 0, background: 'transparent',
+            cursor: dragging ? 'grabbing' : (docked ? 'pointer' : 'grab'),
+            pointerEvents: 'auto',
+            borderRadius: docked ? (dock === 'right' ? '12px 0 0 12px' : '0 12px 12px 0') : '50%',
+            touchAction: 'none',
+          },
         },
-          h('svg', { viewBox: '0 0 132 132', width: 132, height: 132, role: 'presentation', style: { display: 'block', overflow: 'visible' } },
-            h('defs', null,
-              h('radialGradient', { id: 'dsh-peer-core-grad', cx: '36%', cy: '30%', r: '76%' },
-                h('stop', { offset: '0%', stopColor: '#ffffff', stopOpacity: 0.92 }),
-                h('stop', { offset: '42%', stopColor: coreColor, stopOpacity: 0.95 }),
-                h('stop', { offset: '100%', stopColor: coreColor, stopOpacity: 0.55 }),
+          docked
+            ? h('svg', { viewBox: '0 0 40 108', width: 40, height: 108, role: 'presentation', style: { display: 'block' } },
+              h('defs', null,
+                h('linearGradient', { id: 'dsh-peer-tab', x1: '0', y1: '0', x2: '1', y2: '0' },
+                  h('stop', { offset: '0%', stopColor: tabColor, stopOpacity: 0.95 }),
+                  h('stop', { offset: '100%', stopColor: tabColor, stopOpacity: 0.55 }),
+                ),
               ),
+              h('rect', { x: 0, y: 0, width: 40, height: 108, rx: 12, fill: 'url(#dsh-peer-tab)' }),
+              h('text', { x: 18, y: 54, textAnchor: 'middle', dominantBaseline: 'central', fontSize: 14, fill: '#06231c', opacity: 0.8 },
+                dock === 'right' ? '‹' : '›'),
+              badge > 0 && h('g', null,
+                h('circle', { cx: 30, cy: 18, r: 9, fill: '#f87171', stroke: '#101418', strokeWidth: 1.5 }),
+                h('text', { x: 30, y: 18, textAnchor: 'middle', dominantBaseline: 'central', fontSize: 10, fontWeight: 700, fill: '#fff' }, String(Math.min(99, badge))),
+              ),
+            )
+            : h('svg', { viewBox: '0 0 132 132', width: size, height: size, role: 'presentation', style: { display: 'block', overflow: 'visible' } },
+              h('defs', null,
+                h('radialGradient', { id: 'dsh-peer-core-grad', cx: '36%', cy: '30%', r: '76%' },
+                  h('stop', { offset: '0%', stopColor: '#ffffff', stopOpacity: 0.92 }),
+                  h('stop', { offset: '42%', stopColor: coreColor, stopOpacity: 0.95 }),
+                  h('stop', { offset: '100%', stopColor: coreColor, stopOpacity: 0.55 }),
+                ),
+              ),
+              dots.map(({ peer, x, y }) => {
+                const color = COLOR[peer.status] ?? COLOR.unknown
+                const alive = peer.status === 'online' || peer.status === 'degraded'
+                return h('g', { key: peer.id },
+                  h('line', { x1: 66, y1: 66, x2: x, y2: y, stroke: color, strokeWidth: 1, strokeDasharray: '2 3', opacity: alive ? 0.5 : 0.22 }),
+                  alive && h('circle', { className: 'dsh-peer-ping', cx: x, cy: y, r: 6, fill: 'none', stroke: color, strokeWidth: 1.2 }),
+                  h('circle', { className: 'dsh-peer-sat', cx: x, cy: y, r: 6, fill: color, opacity: alive ? 1 : 0.45,
+                    style: alive ? { filter: `drop-shadow(0 0 5px ${color})` } : undefined }),
+                )
+              }),
+              h('circle', { className: 'dsh-peer-halo', cx: 66, cy: 66, r: 30, fill: coreColor }),
+              h('circle', { className: 'dsh-peer-core', cx: 66, cy: 66, r: 26, fill: 'url(#dsh-peer-core-grad)' }),
+              h('ellipse', { cx: 58, cy: 56, rx: 9, ry: 6, fill: '#ffffff', opacity: 0.35, transform: 'rotate(-18 58 56)' }),
+              error && h('circle', { className: 'dsh-peer-blink', cx: 66, cy: 66, r: 32, fill: 'none', stroke: COLOR.offline, strokeWidth: 1.5, opacity: 0.5 }),
+              h(Badge, { count: badge }),
             ),
-            dots.map(({ peer, x, y }) => {
-              const color = COLOR[peer.status] ?? COLOR.unknown
-              const alive = peer.status === 'online' || peer.status === 'degraded'
-              return h('g', { key: peer.id },
-                h('line', { x1: 66, y1: 66, x2: x, y2: y, stroke: color, strokeWidth: 1, strokeDasharray: '2 3', opacity: alive ? 0.5 : 0.22 }),
-                alive && h('circle', { className: 'dsh-peer-ping', cx: x, cy: y, r: 6, fill: 'none', stroke: color, strokeWidth: 1.2 }),
-                h('circle', { className: 'dsh-peer-sat', cx: x, cy: y, r: 6, fill: color, opacity: alive ? 1 : 0.45,
-                  style: alive ? { filter: `drop-shadow(0 0 5px ${color})` } : undefined }),
-              )
-            }),
-            h('circle', { className: 'dsh-peer-halo', cx: 66, cy: 66, r: 30, fill: coreColor }),
-            h('circle', { className: 'dsh-peer-core', cx: 66, cy: 66, r: 26, fill: 'url(#dsh-peer-core-grad)' }),
-            h('ellipse', { cx: 58, cy: 56, rx: 9, ry: 6, fill: '#ffffff', opacity: 0.35, transform: 'rotate(-18 58 56)' }),
-            error && h('circle', { className: 'dsh-peer-blink', cx: 66, cy: 66, r: 32, fill: 'none', stroke: COLOR.offline, strokeWidth: 1.5, opacity: 0.5 }),
-            h(Badge, { count: badge }),
-          ),
         ),
       )
     }
 
     return {
       inject: ['slots'],
-      __test: { Orb, Panel, Badge, RoomBody },
+      __test: { Orb, Panel, Badge, RoomBody, orbFrame },
       apply(ctx) {
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',

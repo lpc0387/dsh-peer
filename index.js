@@ -1440,14 +1440,20 @@ function createLink(ctx, config) {
   }
 
   /** Resolve the recipients of one message: explicit mentions win, else the picker. */
+  /**
+   * Resolve who receives one message and whether it is a broadcast.
+   *
+   * `@all` and `@a @b @c` mean different things on purpose:
+   *  - `@all` broadcasts: one row, every online seat receives it at the same time, no ordering;
+   *  - explicit mentions deliver in the order typed, one seat at a time.
+   */
   function resolveRecipients(entry) {
     const seats = hubRoom ? hubRoom.seats() : []
     const mentioned = parseMentions(entry.text, seats)
     const picked = Array.isArray(entry.to) ? entry.to : entry.to ? [entry.to] : []
     const ordered = []
     for (const id of [...mentioned, ...picked]) {
-      const target = id === '@all' ? '@all' : id
-      if (!ordered.includes(target)) ordered.push(target)
+      if (!ordered.includes(id)) ordered.push(id)
     }
     if (ordered.includes('@all')) {
       // A person's @all reaches every online seat, including the one they are typing
@@ -1458,9 +1464,9 @@ function createLink(ctx, config) {
       const online = seats
         .filter((seat) => seat.online !== false && (fromHuman || seat.seat !== senderSeat))
         .map((seat) => seat.seat)
-      return online.length > 0 ? online : [seatId]
+      return { recipients: online.length > 0 ? online : [seatId], broadcast: true }
     }
-    return ordered.length > 0 ? ordered : ['@all']
+    return { recipients: ordered.length > 0 ? ordered : [seatId], broadcast: false }
   }
 
   const dispatchFile = path.join(mailboxDir, 'room-dispatch.json')
@@ -1593,7 +1599,7 @@ function createLink(ctx, config) {
   /** Hub side: drain one `room-*` envelope that a seat pushed into the inbox. */
   /** Post a human message, expanding mentions and queueing multi-seat delivery. */
   async function postHuman(entry) {
-    const recipients = resolveRecipients(entry)
+    const { recipients, broadcast } = resolveRecipients(entry)
     const base = {
       from: entry.from,
       kind_of_message: entry.kind_of_message ?? 'chat',
@@ -1602,9 +1608,16 @@ function createLink(ctx, config) {
       ...(entry.thread ? { thread: entry.thread } : {}),
       ...(entry.hop !== undefined ? { hop: entry.hop } : {}),
     }
-    // Only a person's message may open an ordered queue. A device's answer goes out at
-    // once: queueing it made the queue point at the wrong seat and stalled the rest.
+    // `@all` is a broadcast: one row addressed to every seat, delivered at once, no queue.
+    // Explicit mentions stay ordered. Only a person's message may open the queue: a
+    // device's answer goes out immediately, because queueing it pointed the queue at the
+    // wrong seat and stalled the rest.
     const fromHuman = entry.from?.kind === 'human'
+    if (broadcast) {
+      const record = appendRoom({ ...base, to: recipients, broadcast: true })
+      void stamp('room.stamp', `broadcast seq=${record.seq} to=${recipients.join(',')}`)
+      return record
+    }
     if (!fromHuman || recipients.length <= 1) {
       return appendRoom({ ...base, to: recipients })
     }

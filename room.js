@@ -75,6 +75,7 @@ export function createRoom(dir, options = {}) {
       ...(entry.group ? { group: entry.group } : {}),
       ...(entry.part !== undefined ? { part: entry.part } : {}),
       ...(entry.parts !== undefined ? { parts: entry.parts } : {}),
+      ...(entry.broadcast ? { broadcast: true } : {}),
     }
     appendFileSync(roomPath, `${JSON.stringify(record)}\n`, 'utf8')
     return record
