@@ -19,6 +19,9 @@ jobs:
       - name: audit (no IPs, hosts, keys or personal paths may be committed)
         run: node scripts/audit.mjs --strict
 
+      - name: installer keeps a profile from being downgraded by an install
+        run: node smoke-install.mjs .
+
       - name: host half (routes, tools, output contract, routing)
         run: node smoke.mjs .
 
