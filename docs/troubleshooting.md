@@ -25,6 +25,14 @@ grep -c snapDecision "$P/node_modules/dsh-peer-link/client.js"   # 0 = 旧代码
 3. 在 profile 目录跑一次 `pnpm install`；
 4. 重启并复核 `grep -c snapDecision` 大于 0（重启后再查一次，确认没被再次替换）。
 
+**一键修复（推荐）**：重跑安装器即可，它会把文件复制进 `<profile>/vendor/dsh-peer-link`、把 `node_modules/dsh-peer-link` 指向那份副本、把依赖改写成 `link:./vendor/dsh-peer-link`，最后打印 `verified: yes`：
+
+```bash
+node install.mjs --home ~/.dsh --profile web
+```
+
+这里以前只写 bundles，不写 vendor/link，所以"安装一次就被降级"的问题对所有用户都存在；现在安装器与 `smoke-install.mjs`（CI 里跑）一起保证这件事不再发生。
+
 **教训**：部署后只做 `node --check` 不够——那只能证明"文件存在且语法正确"，不能证明"服务真的加载了这份文件"。部署脚本必须校验一个**本次改动才有**的字符串。
 
 ## 速查表
