@@ -1511,6 +1511,7 @@ function createLink(ctx, config) {
           host: parsed.hostname,
           port: Number(parsed.port || (parsed.protocol === 'wss:' ? 443 : 80)),
           path: `${parsed.pathname || '/'}${parsed.search || ''}`,
+          secure: parsed.protocol === 'wss:',
         })
         gatewayClient.socket = socket
         socket.on('message', (text) => {

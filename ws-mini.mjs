@@ -4,6 +4,7 @@
 // available, so it carries its own framing instead of depending on `ws`.
 
 import net from 'node:net'
+import tls from 'node:tls'
 import { createHash, randomBytes } from 'node:crypto'
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
@@ -156,28 +157,41 @@ export function createParser({ expectMasked = true } = {}) {
   }
 }
 
-/** Client side: open one WebSocket, speak text frames, survive a FIN. */
-export function wsConnect({ host = '127.0.0.1', port, path = '/', timeoutMs = 8000 } = {}) {
+/** Client side: open one WebSocket (ws or wss), speak text frames, survive a FIN. */
+export function wsConnect({ host = '127.0.0.1', port, path = '/', timeoutMs = 8000, secure = false } = {}) {
   return new Promise((resolve, reject) => {
-    const socket = net.connect(port, host, () => {
+    let socket
+    const onConnect = () => {
       const key = randomBytes(16).toString('base64')
       socket.write([
-        `GET ${path} HTTP/1.1`, `Host: ${host}:${port}`, 'Upgrade: websocket',
-        'Connection: Upgrade', `Sec-WebSocket-Key: ${key}`, 'Sec-WebSocket-Version: 13', '\r\n',
+        `GET ${path} HTTP/1.1`,
+        `Host: ${host}:${port}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${key}`,
+        'Sec-WebSocket-Version: 13',
+        '',
+        '',
       ].join('\r\n'))
-    })
-    let header = ''
-    let open = false
+    }
     const listeners = { message: [], close: [] }
     const fire = (event, value) => { for (const fn of listeners[event] ?? []) fn(value) }
     const parse = createParser({ expectMasked: false })
+    socket = secure
+      ? tls.connect({ host, port, servername: host }, onConnect)
+      : net.connect(port, host, onConnect)
+    let header = ''
+    let open = false
     socket.setTimeout(timeoutMs, () => { if (!open) socket.destroy(new Error('ws connect timeout')) })
     socket.on('data', (chunk) => {
       if (!open) {
         header += chunk.toString('latin1')
         const end = header.indexOf('\r\n\r\n')
         if (end === -1) return
-        if (!header.startsWith('HTTP/1.1 101')) { socket.destroy(new Error(`ws handshake refused: ${header.split('\r\n')[0]}`)); return }
+        if (!header.startsWith('HTTP/1.1 101')) {
+          socket.destroy(new Error(`ws handshake refused: ${header.split('\r\n')[0]}`))
+          return
+        }
         open = true
         socket.setTimeout(0)
         resolve({
@@ -198,4 +212,3 @@ export function wsConnect({ host = '127.0.0.1', port, path = '/', timeoutMs = 80
     socket.on('error', (error) => { if (!open) reject(error); else fire('close') })
   })
 }
-

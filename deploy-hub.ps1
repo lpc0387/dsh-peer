@@ -19,7 +19,7 @@ if (-not $SourceDir) { $SourceDir = $PSScriptRoot }
 if (-not $KeyPath) { $KeyPath = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.ssh/id_ed25519' }
 
 $target = "$HubUser@$HubHost"
-$files = @('index.js', 'client.js', 'room.js', 'install.mjs', 'package.json', 'cordis.patch.yml', 'awareness.md')
+$files = @('index.js', 'client.js', 'room.js', 'ws-mini.mjs', 'install.mjs', 'package.json', 'cordis.patch.yml', 'awareness.md')
 
 foreach ($file in $files) {
   $local = Join-Path $SourceDir $file
