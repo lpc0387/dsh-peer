@@ -13,6 +13,8 @@
  * `dsh` itself persists.
  */
 
+import http from 'node:http'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -21,6 +23,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import https from 'node:https'
 import { createRoom } from './room.js'
+import { upgradeToWebSocket } from './ws-mini.mjs'
 import { fileURLToPath } from 'node:url'
 
 /** The HTTP carrier (routes) and the browser trust fence, plus the tool seat. */
@@ -1471,6 +1474,101 @@ function createLink(ctx, config) {
 
   const dispatchFile = path.join(mailboxDir, 'room-dispatch.json')
 
+  // ---- room gateway: a phone cannot dial SSH, so it joins over one outbound WebSocket ----
+  // Frames are documented in docs/phone-seat.md.
+  const gateway = { server: null, clients: new Set() }
+
+  function gatewayBroadcast(row) {
+    if (!gateway.clients.size || !row) return
+    const frame = JSON.stringify({ kind: 'row', row })
+    for (const client of gateway.clients) {
+      // A socket does not need its own message echoed back; it already has the seq.
+      if (client.seat && client.seat === row.from?.seat) continue
+      try { client.send(frame) } catch { gateway.clients.delete(client) }
+    }
+  }
+
+  function tokenMatches(expected, given) {
+    if (typeof expected !== 'string' || typeof given !== 'string' || !expected || !given) return false
+    const a = createHash('sha256').update(expected).digest()
+    const b = createHash('sha256').update(given).digest()
+    return a.length === b.length && timingSafeEqual(a, b)
+  }
+
+  /** Start the WebSocket room gateway (hub only). Returns the server, or null when off. */
+  function startRoomGateway() {
+    if (!isHub || gateway.server) return gateway.server
+    const port = Number(config.room?.gatewayPort ?? 0)
+    if (!port) return null
+    const bind = String(config.room?.gatewayBind ?? '127.0.0.1')
+    const seatTokens = config.room?.seatTokens ?? {}
+    const sharedToken = config.room?.gatewayToken
+
+    const server = http.createServer((_req, res) => {
+      res.writeHead(426, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('dsh-peer room gateway speaks WebSocket only\n')
+    })
+    server.on('error', (error) => ctx.logger?.warn?.(`dsh-peer: gateway ${error.message}`))
+    server.on('upgrade', (request, socket) => {
+      const connection = upgradeToWebSocket(request, socket)
+      if (!connection) return
+      let seat = null
+      let authed = false
+      const send = (payload) => connection.send(JSON.stringify(payload))
+      const helloTimer = setTimeout(() => connection.close(), 10_000)
+      connection.on('close', () => {
+        clearTimeout(helloTimer)
+        gateway.clients.delete(connection)
+        if (seat && hubRoom) {
+          try { hubRoom.upsertSeat({ seat, online: false, lastSeen: new Date().toISOString() }) } catch { /* home gone */ }
+        }
+      })
+      connection.on('message', (raw) => {
+        let message
+        try { message = JSON.parse(raw) } catch { return }
+        if (!message || typeof message !== 'object') return
+        if (message.kind === 'hello') {
+          const expected = seatTokens[message.seat] ?? sharedToken
+          if (!tokenMatches(expected, message.token)) {
+            send({ kind: 'refused', reason: 'bad-token' })
+            connection.close()
+            return
+          }
+          seat = String(message.seat)
+          authed = true
+          clearTimeout(helloTimer)
+          hubRoom.upsertSeat({ seat, name: message.name ?? seat, online: true, lastSeen: new Date().toISOString() })
+          connection.seat = seat
+          gateway.clients.add(connection)
+          void stamp('gateway.stamp', `hello seat=${seat}`)
+          send({ kind: 'hello-ack', seat, seq: hubRoom.lastSeq(), seats: hubRoom.seats() })
+          return
+        }
+        if (!authed) { send({ kind: 'refused', reason: 'hello-required' }); return }
+        if (message.kind === 'ping') { send({ kind: 'pong' }); return }
+        if (message.kind === 'pull') {
+          send({ kind: 'rows', rows: hubRoom.read(Number(message.since ?? 0), 200, null) })
+          return
+        }
+        if (message.kind === 'post') {
+          void postHuman({
+            from: { kind: 'human', human: humanId, seat },
+            to: Array.isArray(message.to) && message.to.length ? message.to : [seatId],
+            kind_of_message: message.kind_of_message ?? 'chat',
+            text: String(message.text ?? ''),
+            thread: message.thread,
+            ref: message.ref,
+          }).then((record) => send({ kind: 'posted', seq: record?.seq ?? null }))
+            .catch((error) => send({ kind: 'refused', reason: String(error?.message ?? error) }))
+        }
+      })
+    })
+    server.listen(port, bind)
+    gateway.server = server
+    void stamp('gateway.stamp', `listening ${bind}:${port}`)
+    return server
+  }
+
   function readDispatch() {
     try { return JSON.parse(readFileSync(dispatchFile, 'utf8')) } catch { return null }
   }
@@ -1550,7 +1648,9 @@ function createLink(ctx, config) {
       if (Number(entry.hop ?? 1) > Number(grant.maxHops ?? 1)) throw new Error('DELEGATE_HOP_EXCEEDED')
       hubRoom.useGrant(grant)
     }
-    return hubRoom.append({ ...entry, from })
+    const record = hubRoom.append({ ...entry, from })
+    if (record) gatewayBroadcast(record)
+    return record
   }
 
   /** Hub side: decide an approval and issue the grant. */
@@ -2244,6 +2344,7 @@ function createLink(ctx, config) {
     attachRoomMirror,
     roomSnapshot,
     injectLocal,
+    startRoomGateway,
     handleRoomEnvelope,
     sayRoom,
     readRoom,
@@ -2267,6 +2368,8 @@ function createLink(ctx, config) {
       mailbox = setInterval(() => { void drainInbox() }, 3_000)
       // A chat should not wait for the 30s SSH probe: the room pulls on its own timer.
       if (roomEnabled) roomLoop = setInterval(() => { void pullRoom() }, 5_000)
+      // The phone cannot dial SSH; it joins the room over one outbound WebSocket.
+      if (isHub) startRoomGateway()
     },
     stop() {
       stopped = true
@@ -2276,6 +2379,10 @@ function createLink(ctx, config) {
       loop = null
       mailbox = null
       roomLoop = null
+      for (const client of gateway.clients) { try { client.close() } catch { /* gone */ } }
+      gateway.clients.clear()
+      try { gateway.server?.close() } catch { /* already closed */ }
+      gateway.server = null
     },
   }
 }

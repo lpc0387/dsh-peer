@@ -22,7 +22,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PACKAGE_NAME = 'dsh-peer-link'
-const RUNTIME_FILES = ['index.js', 'client.js', 'room.js', 'install.mjs', 'package.json', 'cordis.patch.yml', 'awareness.md', 'icon.svg']
+const RUNTIME_FILES = ['index.js', 'client.js', 'room.js', 'ws-mini.mjs', 'install.mjs', 'package.json', 'cordis.patch.yml', 'awareness.md', 'icon.svg']
 
 const args = process.argv.slice(2)
 function option(name, fallback) {

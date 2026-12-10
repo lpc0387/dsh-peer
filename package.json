@@ -1,55 +1,56 @@
 {
-    "name":  "dsh-peer-link",
-    "version":  "0.4.0",
-    "private":  false,
-    "description":  "Multi-device DSH chat room: a floating breathing orb, one shared room with a global seq, mention routing with ordered delivery, a blocking approval card for device-to-device commands, per-device read-only mirror sessions, a shared task ledger, and SSH delegation.",
-    "type":  "module",
-    "license":  "MIT",
-    "publishConfig":  {
-                          "access":  "public"
-                      },
-    "repository":  {
-                       "type":  "git",
-                       "url":  "git+https://github.com/lpc0387/dsh-peer.git"
-                   },
-    "keywords":  [
-                     "dsh-plugin",
-                     "deepseek-harness",
-                     "multi-device",
-                     "chat-room",
-                     "agent-collaboration",
-                     "ssh"
-                 ],
-    "exports":  {
-                    ".":  "./index.js",
-                    "./client":  "./client.js",
-                    "./icon":  "./icon.svg"
-                },
-    "files":  [
-                  "index.js",
-                  "room.js",
-                  "client.js",
-                  "install.mjs",
-                  "awareness.md",
-                  "cordis.patch.yml",
-                  "icon.svg",
-                  "README.md",
-                  "LICENSE",
-                  "docs"
-              ],
-    "dsh":  {
-                "bundle":  {
-                               "patch":  "./cordis.patch.yml"
-                           },
-                "client":  {
-                               "platform":  "web",
-                               "immediately":  true,
-                               "inject":  [
-                                              "@deepseek-ai/dsh-client-ui-layout"
-                                          ]
-                           }
-            },
-    "scripts":  {
-                    "prepublishOnly":  "node scripts/audit.mjs"
-                }
+  "name": "dsh-peer-link",
+  "version": "0.4.0",
+  "private": false,
+  "description": "Multi-device DSH chat room: a floating breathing orb, one shared room with a global seq, mention routing with ordered delivery, a blocking approval card for device-to-device commands, per-device read-only mirror sessions, a shared task ledger, and SSH delegation.",
+  "type": "module",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lpc0387/dsh-peer.git"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "multi-device",
+    "chat-room",
+    "agent-collaboration",
+    "ssh"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "room.js",
+    "ws-mini.mjs",
+    "client.js",
+    "install.mjs",
+    "awareness.md",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "docs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "scripts": {
+    "prepublishOnly": "node scripts/audit.mjs"
+  }
 }
