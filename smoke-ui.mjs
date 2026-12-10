@@ -133,6 +133,10 @@ checks.push(['undocked orb keeps 132px on desktop', desktop.style.width === 132]
 const dragged = orbFrame(null, desktopViewport, { left: 240, top: 320 })
 checks.push(['a dragged orb follows the pointer position',
   dragged.style.left === 240 && dragged.style.top === 320 && dragged.style.right === 'auto' && dragged.style.bottom === 'auto'])
+// The phone starts docked, so a gesture beginning on the tab must still move the ball.
+const draggedWhileDocked = orbFrame('right', phoneViewport, { left: 120, top: 300 })
+checks.push(['a drag that starts on a docked tab still follows the finger',
+  !draggedWhileDocked.docked && draggedWhileDocked.style.left === 120 && draggedWhileDocked.style.top === 300])
 const clamped = clampPos(-80, 5000, desktopViewport, 132)
 checks.push(['dragging cannot leave the viewport', clamped.left === 0 && clamped.top === 900 - 132 - 8])
 checks.push(['a drag released near the left edge snaps left', snapDecision(12, desktopViewport) === 'left'])

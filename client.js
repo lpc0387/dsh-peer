@@ -600,6 +600,25 @@ window.__ModuleLoader__.load({
       const width = Number(viewport?.width ?? 1280)
       const narrow = width < 640
       const size = narrow ? 96 : 132
+      // A dragged position wins over the dock: while the finger is down the ball must
+      // follow it, even if it was a docked tab when the gesture started.
+      if (pos) {
+        return {
+          docked: false,
+          style: {
+            position: 'fixed',
+            left: Number(pos.left) || 0,
+            top: Number(pos.top) || 0,
+            right: 'auto',
+            bottom: 'auto',
+            width: size,
+            height: size,
+            zIndex: 40,
+            pointerEvents: 'none',
+          },
+          visible: size,
+        }
+      }
       if (dock === 'left' || dock === 'right') {
         return {
           docked: true,
@@ -667,12 +686,23 @@ window.__ModuleLoader__.load({
         const target = event?.currentTarget
         let rect = { left: 0, top: 0 }
         try { rect = target?.getBoundingClientRect?.() ?? rect } catch { /* keep zeros */ }
+        const x = Number(event?.clientX ?? 0)
+        const y = Number(event?.clientY ?? 0)
+        // A docked tab has no room to drag: pop the ball out under the finger first, so the
+        // gesture that starts on the tab behaves exactly like dragging the ball.
+        if (dock) {
+          const reveal = orbFrame(null, viewport(), null).visible
+          setDock(null)
+          setPos(clampPos(x - reveal / 2, y - reveal / 2, viewport(), reveal))
+          suppressClick.current = true
+        }
         dragRef.current = {
-          startX: Number(event?.clientX ?? 0),
-          startY: Number(event?.clientY ?? 0),
-          offsetX: Number(event?.clientX ?? 0) - Number(rect.left ?? 0),
-          offsetY: Number(event?.clientY ?? 0) - Number(rect.top ?? 0),
+          startX: x,
+          startY: y,
+          offsetX: x - Number(rect.left ?? 0),
+          offsetY: y - Number(rect.top ?? 0),
           moved: false,
+          fromDock: Boolean(dock),
         }
         try { target?.setPointerCapture?.(event.pointerId) } catch { /* older engines */ }
       }
@@ -696,7 +726,12 @@ window.__ModuleLoader__.load({
         const start = dragRef.current
         dragRef.current = null
         setDragging(false)
-        if (!start?.moved) return
+        if (!start) return
+        if (!start.moved) {
+          // A tap on a docked tab only pops the ball out; it must not snap back or open.
+          if (start.fromDock) suppressClick.current = true
+          return
+        }
         suppressClick.current = true
         const x = Number(event?.clientX ?? 0)
         const decision = snapDecision(x, viewport())

@@ -3,6 +3,30 @@
 这些不是"理论上的错误码"，是这个项目从第一行代码到现在**真实踩过的坑**，每条都附了根因和修法。
 README 只保留功能与用法，问题记录集中在这里。
 
+## 客户端半边莫名不更新（root 因：pnpm 把插件换回 npm 版本）
+
+**症状**：改了 `client.js`、也重启了服务，浏览器/手机上的交互仍是旧的（例如"球有 grab 光标但拖不动"）。
+
+**原因**：profile 的 `package.json` 把插件声明成 npm 依赖（如 `"dsh-peer-link": "0.2.0"`）。任何一次 `pnpm install`（市场安装、升级、重启触发的依赖同步）都会把 `node_modules/dsh-peer-link` 换成 registry 上的旧版本，手抄进去的文件被挪到 `node_modules/.ignored/`。
+
+**确认**：
+
+```bash
+P="$HOME/.dsh/profiles/web"
+node -e 'console.log(require(process.env.HOME+"/.dsh/profiles/web/package.json").dependencies["dsh-peer-link"])'
+readlink -f "$P/node_modules/dsh-peer-link"
+grep -c snapDecision "$P/node_modules/dsh-peer-link/client.js"   # 0 = 旧代码
+```
+
+**修复**（让安装无法再替换它）：
+
+1. 把文件放进 profile 内的 `vendor/dsh-peer-link/`；
+2. 依赖改成 `"dsh-peer-link": "link:./vendor/dsh-peer-link"`；
+3. 在 profile 目录跑一次 `pnpm install`；
+4. 重启并复核 `grep -c snapDecision` 大于 0（重启后再查一次，确认没被再次替换）。
+
+**教训**：部署后只做 `node --check` 不够——那只能证明"文件存在且语法正确"，不能证明"服务真的加载了这份文件"。部署脚本必须校验一个**本次改动才有**的字符串。
+
 ## 速查表
 
 | 症状 | 根因 | 修法 |
