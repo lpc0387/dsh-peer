@@ -25,7 +25,7 @@ const plugin = entry.factory((name) => {
   if (name === 'react') return React
   throw new Error(`unexpected require(${name})`)
 })
-const { Panel, Badge, orbFrame } = plugin.__test
+const { Panel, Badge, orbFrame, clampPos, snapDecision } = plugin.__test
 
 function walk(node, out = { text: [], tags: [], attrs: [] }) {
   if (node === null || node === undefined || node === false) return out
@@ -116,16 +116,28 @@ const empty = walk(Panel({
 }))
 checks.push(['empty room explains itself', empty.text.join(' ').includes('还没有收到房间消息')])
 
-// The orb becomes a slim edge tab so it stops covering the composer on a phone.
-const dockRight = orbFrame('right', 1280)
+// The orb becomes a slim edge tab so it stops covering the composer on a phone, and it
+// must actually follow the pointer while dragged (a grab cursor that does not move is a lie).
+const desktopViewport = { width: 1280, height: 900 }
+const phoneViewport = { width: 390, height: 780 }
+const dockRight = orbFrame('right', desktopViewport)
 checks.push(['docked tab hugs the right edge', dockRight.docked && dockRight.style.right === -6])
 checks.push(['docked tab leaves a tappable 34px', dockRight.visible === 34])
-const dockLeft = orbFrame('left', 1280)
+const dockLeft = orbFrame('left', desktopViewport)
 checks.push(['docked tab can sit on the left', dockLeft.style.left === -6 && dockLeft.style.right === undefined])
-const phone = orbFrame(null, 390)
+const phone = orbFrame(null, phoneViewport)
 checks.push(['undocked orb shrinks on a narrow viewport', !phone.docked && phone.style.width === 96])
-const desktop = orbFrame(null, 1440)
+const desktop = orbFrame(null, desktopViewport)
 checks.push(['undocked orb keeps 132px on desktop', desktop.style.width === 132])
+
+const dragged = orbFrame(null, desktopViewport, { left: 240, top: 320 })
+checks.push(['a dragged orb follows the pointer position',
+  dragged.style.left === 240 && dragged.style.top === 320 && dragged.style.right === 'auto' && dragged.style.bottom === 'auto'])
+const clamped = clampPos(-80, 5000, desktopViewport, 132)
+checks.push(['dragging cannot leave the viewport', clamped.left === 0 && clamped.top === 900 - 132 - 8])
+checks.push(['a drag released near the left edge snaps left', snapDecision(12, desktopViewport) === 'left'])
+checks.push(['a drag released near the right edge snaps right', snapDecision(1270, desktopViewport) === 'right'])
+checks.push(['a drag released mid-screen stays free', snapDecision(640, desktopViewport) === null])
 
 let failed = 0
 for (const [name, ok] of checks) {

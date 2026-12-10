@@ -569,12 +569,37 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Keep the dragged orb inside the viewport. */
+    function clampPos(left, top, viewport, size) {
+      const width = Number(viewport?.width ?? 1280)
+      const height = Number(viewport?.height ?? 800)
+      const maxLeft = Math.max(0, width - size)
+      const maxTop = Math.max(0, height - size - 8)
+      return {
+        left: Math.min(Math.max(0, Number(left) || 0), maxLeft),
+        top: Math.min(Math.max(0, Number(top) || 0), maxTop),
+      }
+    }
+
+    /** Snap to an edge only when the pointer is released close enough to it. */
+    function snapDecision(x, viewport, threshold = 64) {
+      const width = Number(viewport?.width ?? 1280)
+      const px = Number(x) || 0
+      if (px <= threshold) return 'left'
+      if (px >= width - threshold) return 'right'
+      return null
+    }
+
     /**
-     * Where the orb sits. Undocked it is the 132px breathing ball in the corner; docked it
-     * becomes a 40px tab hugging the edge, leaving 34px visible — enough to tap, small
-     * enough that it stops covering the composer and the approval buttons on a phone.
+     * Where the orb sits. Undocked it is the breathing ball; while dragged it follows the
+     * pointer via an explicit left/top; docked it becomes a 40px tab hugging the edge,
+     * leaving 34px visible — enough to tap, small enough that it stops covering the
+     * composer and the approval buttons on a phone.
      */
-    function orbFrame(dock, viewport) {
+    function orbFrame(dock, viewport, pos) {
+      const width = Number(viewport?.width ?? 1280)
+      const narrow = width < 640
+      const size = narrow ? 96 : 132
       if (dock === 'left' || dock === 'right') {
         return {
           docked: true,
@@ -591,19 +616,35 @@ window.__ModuleLoader__.load({
           visible: 34,
         }
       }
-      const narrow = Number(viewport ?? 1280) < 640
+      if (pos) {
+        return {
+          docked: false,
+          style: {
+            position: 'fixed',
+            left: Number(pos.left) || 0,
+            top: Number(pos.top) || 0,
+            right: 'auto',
+            bottom: 'auto',
+            width: size,
+            height: size,
+            zIndex: 40,
+            pointerEvents: 'none',
+          },
+          visible: size,
+        }
+      }
       return {
         docked: false,
         style: {
           position: 'fixed',
           right: 20,
           bottom: narrow ? 22 : 18,
-          width: narrow ? 96 : 132,
-          height: narrow ? 96 : 132,
+          width: size,
+          height: size,
           zIndex: 40,
           pointerEvents: 'none',
         },
-        visible: narrow ? 96 : 132,
+        visible: size,
       }
     }
 
@@ -612,29 +653,60 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = useState(false)
       // On a phone the ball starts docked: that is where it used to cover the composer.
       const [dock, setDock] = useState(() => (Number(globalThis.innerWidth ?? 1280) < 640 ? 'right' : null))
-      const drag = useRef(null)
+      const [pos, setPos] = useState(null)
       const [dragging, setDragging] = useState(false)
+      const dragRef = useRef(null)
+      const suppressClick = useRef(false)
+
+      const viewport = () => ({
+        width: Number(globalThis.innerWidth ?? 1280),
+        height: Number(globalThis.innerHeight ?? 800),
+      })
 
       const onPointerDown = (event) => {
-        drag.current = { x: Number(event?.clientX ?? 0), y: Number(event?.clientY ?? 0), moved: false }
+        const target = event?.currentTarget
+        let rect = { left: 0, top: 0 }
+        try { rect = target?.getBoundingClientRect?.() ?? rect } catch { /* keep zeros */ }
+        dragRef.current = {
+          startX: Number(event?.clientX ?? 0),
+          startY: Number(event?.clientY ?? 0),
+          offsetX: Number(event?.clientX ?? 0) - Number(rect.left ?? 0),
+          offsetY: Number(event?.clientY ?? 0) - Number(rect.top ?? 0),
+          moved: false,
+        }
+        try { target?.setPointerCapture?.(event.pointerId) } catch { /* older engines */ }
       }
+
       const onPointerMove = (event) => {
-        const start = drag.current
+        const start = dragRef.current
         if (!start) return
-        const dx = Math.abs(Number(event?.clientX ?? 0) - start.x)
-        const dy = Math.abs(Number(event?.clientY ?? 0) - start.y)
-        if (dx + dy > 6 && !start.moved) { start.moved = true; setDragging(true) }
+        const x = Number(event?.clientX ?? 0)
+        const y = Number(event?.clientY ?? 0)
+        if (!start.moved) {
+          if (Math.abs(x - start.startX) + Math.abs(y - start.startY) <= 5) return
+          start.moved = true
+          setDragging(true)
+          setOpen(false)
+        }
+        // Follow the pointer: this is the part that made "grab" a lie before.
+        setPos(clampPos(x - start.offsetX, y - start.offsetY, viewport(), orbFrame(null, viewport(), null).visible))
       }
+
       const onPointerUp = (event) => {
-        const start = drag.current
-        drag.current = null
+        const start = dragRef.current
+        dragRef.current = null
         setDragging(false)
         if (!start?.moved) return
+        suppressClick.current = true
         const x = Number(event?.clientX ?? 0)
-        const width = Number(globalThis.innerWidth ?? 1280)
-        if (x < 64) { setDock('left'); setOpen(false) }
-        else if (x > width - 64) { setDock('right'); setOpen(false) }
-        else setDock(null)
+        const decision = snapDecision(x, viewport())
+        if (decision) setDock(decision)
+        setPos(decision ? null : clampPos(
+          x - start.offsetX,
+          Number(event?.clientY ?? 0) - start.offsetY,
+          viewport(),
+          orbFrame(null, viewport(), null).visible,
+        ))
       }
 
       const onConnect = useCallback(async (payload) => {
@@ -663,7 +735,8 @@ window.__ModuleLoader__.load({
       const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
       const badge = (state?.mailbox?.outbox ?? 0) + (state?.room?.pending ?? []).length
 
-      const frame = orbFrame(dock, globalThis.innerWidth)
+      const viewportNow = viewport()
+      const frame = orbFrame(dock, viewportNow, pos)
       const docked = frame.docked
       const size = frame.visible
       const tabColor = coreColor
@@ -674,6 +747,8 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button',
           onClick: () => {
+            // A drag ends with a click too; that one must not open the room.
+            if (suppressClick.current) { suppressClick.current = false; return }
             // A docked tab restores the ball first; the next tap opens the room.
             if (docked) { setDock(null); return }
             setOpen((value) => !value)
@@ -740,7 +815,7 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots'],
-      __test: { Orb, Panel, Badge, RoomBody, orbFrame },
+      __test: { Orb, Panel, Badge, RoomBody, orbFrame, clampPos, snapDecision },
       apply(ctx) {
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
