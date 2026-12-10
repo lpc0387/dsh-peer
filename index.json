@@ -42,9 +42,7 @@
           "version": "0.4.0",
           "publishTimestamp": 1796855800,
           "source": {
-            "type": "git",
-            "url": "https://github.com/lpc0387/dsh-peer",
-            "commit": "9751bf5fca9fa522cb7fa1b5c561f41d81f43bdd"
+            "type": "npm"
           },
           "engines": { "dsh": ">=0.2.2-rc.1" }
         }

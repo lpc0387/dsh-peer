@@ -87,13 +87,23 @@
 ### 1) 装到一台机器
 
 ```bash
-git clone https://github.com/lpc0387/dsh-peer
-node dsh-peer/install.mjs --home ~/.dsh --profile web
+# 从 npm（推荐）
+npm i -g dsh-peer-link
+
+# 或让插件登记自己到 profile（幂等，会先备份 AGENTS.md）
+node "$(npm root -g)/dsh-peer-link/install.mjs" --home ~/.dsh --profile web
+```
 
 安装器会把运行文件复制进 `<profile>/vendor/dsh-peer-link`，并把 profile 的依赖写成 `link:./vendor/dsh-peer-link`。
 这样以后任何 `pnpm install`（市场安装、插件升级、重启触发的依赖同步）都**不会**把插件换回 registry 上的旧版本——
 我们踩过这个坑：profile 依赖写成 npm 版本时，一次安装就把新代码换掉了，现象是"改了没生效"。
 安装器最后会打印 `verified: yes`；若为 `no`，说明落地的不是完整构建。
+
+不想走 npm 也可以直接从源码装：
+
+```bash
+git clone https://github.com/lpc0387/dsh-peer
+node dsh-peer/install.mjs --home ~/.dsh --profile web
 ```
 
 不想全局装也可以本地链接：
