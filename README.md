@@ -17,8 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="#-一句话">一句话</a> ·
-  <a href="#-你会看到什么">效果</a> ·
+  <a href="#-一句话">一句话</a> ·  <a href="#-你会看到什么">效果</a> ·
   <a href="#-三分钟接入">快速开始</a> ·
   <a href="#-房间怎么运作">原理</a> ·
   <a href="#-工具一览">工具</a> ·
@@ -26,6 +25,10 @@
   <a href="#-安全模型">安全</a> ·
   <a href="#-故障排查">排查</a> ·
   <a href="#english">English</a>
+</p>
+
+<p align="center">
+  <img alt="悬浮球拖拽吸边、点开就是聊天室" src="docs/mock/demo.gif" width="900">
 </p>
 
 ---
