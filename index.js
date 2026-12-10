@@ -1643,8 +1643,14 @@ function createLink(ctx, config) {
     if (!message || typeof message.kind !== 'string' || !message.kind.startsWith('room-')) return false
     try {
       if (message.kind === 'room-post') {
-        // Any message from a seat proves it is alive right now.
-        hubRoom.upsertSeat({ seat: message.from?.seat ?? message.seat, online: true, lastSeen: new Date().toISOString() })
+        // Only refresh a seat that already introduced itself. Registering whoever happens
+        // to appear in `from.seat` put a phantom device in the roster (a hand-written
+        // message claiming seat-a became a permanent "via hub" node).
+        const senderSeat = message.from?.seat ?? message.seat
+        const known = hubRoom.seats().some((seat) => seat.seat === senderSeat)
+        if (known) {
+          hubRoom.upsertSeat({ seat: senderSeat, online: true, lastSeen: new Date().toISOString() })
+        }
         const record = await postHuman({
           from: message.from,
           to: message.to,
@@ -2238,6 +2244,7 @@ function createLink(ctx, config) {
     attachRoomMirror,
     roomSnapshot,
     injectLocal,
+    handleRoomEnvelope,
     sayRoom,
     readRoom,
     decideRoom,

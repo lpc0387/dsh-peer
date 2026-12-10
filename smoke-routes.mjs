@@ -13,16 +13,27 @@ const dir = process.argv[2] ?? '.'
 const mod = await import(pathToFileURL(path.join(dir, 'index.js')).href)
 
 function mount(config) {
+  return mountWithLink(config).routes
+}
+
+/** Same mount, but also hands back the link so envelope-level behaviour is testable. */
+function mountWithLink(config) {
   const routes = []
+  let link
   const ctx = {
     effect(fn) { const dispose = fn(); return () => (typeof dispose === 'function' ? dispose() : undefined) },
     webServer: { register(route) { routes.push(route); return () => {} } },
     tools: { register() { return () => {} } },
-    get() { return undefined },
+    get(name) {
+      if (name === 'agents') return { get() { return undefined }, async resume() { return undefined }, async create() { return undefined } }
+      return undefined
+    },
     logger: { warn: (message) => console.log('WARN:', message) },
   }
+  link = mod.__test.createLink(ctx, config)
+  ctx.effect = (fn) => { const dispose = fn(); return () => (typeof dispose === 'function' ? dispose() : undefined) }
   mod.apply(ctx, config)
-  return routes
+  return { routes, link }
 }
 
 /** Minimal Node IncomingMessage: readBoundedBody listens to data/end events. */
@@ -150,6 +161,26 @@ check('explicit mentions are grouped, part 1 of 2',
 const queueFile = path.join(tmp, '.dsh-peer', 'room-dispatch.json')
 check('the second seat waits in the dispatch queue',
   fs.existsSync(queueFile) && (JSON.parse(fs.readFileSync(queueFile, 'utf8')).remaining ?? []).includes('seat-b'))
+
+// A message that merely claims a seat must not become a device in the roster.
+const { link: hubLink } = mountWithLink({
+  role: 'hub',
+  self: { name: '机房服务器', tags: ['服务器'] },
+  peers: [],
+  probeIntervalMs: 600000,
+  probeTimeoutMs: 500,
+  room: { enabled: true, seat: 'seat-hub', name: '机房服务器', human: 'lpc' },
+})
+await hubLink.handleRoomEnvelope({
+  kind: 'room-post',
+  from: { kind: 'human', human: 'lpc', seat: 'ghost-seat' },
+  to: ['seat-hub'],
+  kind_of_message: 'chat',
+  text: 'phantom sender',
+})
+const rosterAfterGhost = hubLink.roomSnapshot().seats.map((seat) => seat.seat)
+check('an unknown sender does not become a device', !rosterAfterGhost.includes('ghost-seat'))
+check('the real seats survive', rosterAfterGhost.includes('seat-hub') || rosterAfterGhost.length >= 1)
 
 let failed = 0
 for (const [name, ok] of checks) {
