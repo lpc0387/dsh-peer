@@ -23,7 +23,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import https from 'node:https'
 import { createRoom } from './room.js'
-import { upgradeToWebSocket } from './ws-mini.mjs'
+import { upgradeToWebSocket, wsConnect } from './ws-mini.mjs'
 import { fileURLToPath } from 'node:url'
 
 /** The HTTP carrier (routes) and the browser trust fence, plus the tool seat. */
@@ -1171,7 +1171,21 @@ function createLink(ctx, config) {
   }
 
   /** Push one `room-*` envelope into the hub's inbox (spoke side). */
+  // ---- room gateway client state: declared before postToHub reads it ----
+  const gatewayClient = { socket: null, connected: false, retry: null, url: '' }
+
   async function postToHub(envelope) {
+    // A seat that joined over the WebSocket gateway posts there; SSH is for a spoke that
+    // has no socket open.
+    if (gatewayClient.connected && gatewayClient.socket) {
+      // The gateway speaks the room protocol directly: an SSH envelope named `room-post`
+      // is the same thing as a `post` frame.
+      const message = { ...envelope, seat: seatId }
+      if (message.kind === 'room-post') message.kind = 'post'
+      if (message.kind === 'room-hello') return
+      gatewayClient.socket.send(JSON.stringify(message))
+      return
+    }
     const peer = hubPeer()
     const line = `${JSON.stringify({ ...envelope, seat: seatId, at: new Date().toISOString() })}\n`
     const result = await sshExec(peer, 'mkdir -p "$HOME/.dsh-peer" && cat >> "$HOME/.dsh-peer/inbox.jsonl"', {
@@ -1300,16 +1314,19 @@ function createLink(ctx, config) {
       }
     })
   }
-  async function pullRoom() {
+  async function pullRoom(rowsOverride) {
     if (!roomEnabled) return 0
-    // Announce this seat so the hub's directory can resolve `@名字` mentions.
-    if (!isHub && Date.now() - saidHello > 300_000) {
+    // Announce this seat so the hub's directory can resolve `@名字` mentions. A seat that
+    // joined over the WebSocket gateway has already said hello there.
+    if (!isHub && !gatewayClient?.connected && Date.now() - saidHello > 300_000) {
       saidHello = Date.now()
       void postToHub({ kind: 'room-hello', name: config.room?.name ?? self.name, tags: self.tags, online: true })
         .catch(() => { saidHello = 0 })
     }
     let rows
-    if (isHub) {
+    if (Array.isArray(rowsOverride)) {
+      rows = rowsOverride
+    } else if (isHub) {
       rows = hubRoom.read(0, 160, null).sort((left, right) => Number(left.seq) - Number(right.seq))
     } else {
       try { rows = await readRemoteRoom() } catch { return 0 }
@@ -1473,6 +1490,73 @@ function createLink(ctx, config) {
   }
 
   const dispatchFile = path.join(mailboxDir, 'room-dispatch.json')
+
+  // ---- room gateway client: a phone joins the hub over one outbound WebSocket ----
+  function startGatewayClient() {
+    if (isHub) return null
+    const url = String(config.room?.gatewayUrl ?? '')
+    if (!url) return null
+    let parsed
+    try { parsed = new URL(url) } catch { return null }
+    gatewayClient.url = url
+    const token = String(config.room?.gatewayToken ?? '')
+    const schedule = (delay = 5000) => {
+      if (gatewayClient.retry) return
+      gatewayClient.retry = setTimeout(() => { gatewayClient.retry = null; connect() }, delay)
+    }
+    const connect = async () => {
+      if (stopped) return
+      try {
+        const socket = await wsConnect({
+          host: parsed.hostname,
+          port: Number(parsed.port || (parsed.protocol === 'wss:' ? 443 : 80)),
+          path: `${parsed.pathname || '/'}${parsed.search || ''}`,
+        })
+        gatewayClient.socket = socket
+        socket.on('message', (text) => {
+          let message
+          try { message = JSON.parse(text) } catch { return }
+          if (message.kind === 'hello-ack') {
+            gatewayClient.connected = true
+            void stamp('gateway.stamp', `client joined ${gatewayClient.url} seat=${seatId}`)
+            socket.send(JSON.stringify({ kind: 'pull', since: readCursor() }))
+            return
+          }
+          if (message.kind === 'posted') return
+          if (message.kind === 'refused') {
+            ctx.logger?.warn?.(`dsh-peer: gateway refused ${message.reason}`)
+            return
+          }
+          if (message.kind === 'row' && message.row) { void pullRoom([message.row]).catch(() => {}) ; return }
+          if (message.kind === 'rows' && Array.isArray(message.rows)) { void pullRoom(message.rows).catch(() => {}) }
+        })
+        socket.on('close', () => {
+          gatewayClient.connected = false
+          gatewayClient.socket = null
+          schedule()
+        })
+        socket.send(JSON.stringify({
+          kind: 'hello',
+          seat: seatId,
+          name: config.room?.name ?? self.name,
+          human: humanId,
+          token,
+        }))
+      } catch (error) {
+        ctx.logger?.warn?.(`dsh-peer: gateway connect failed ${error instanceof Error ? error.message : String(error)}`)
+        schedule(10_000)
+      }
+    }
+    void connect()
+    return gatewayClient
+  }
+
+  function stopGatewayClient() {
+    if (gatewayClient.retry) { clearTimeout(gatewayClient.retry); gatewayClient.retry = null }
+    try { gatewayClient.socket?.close() } catch { /* gone */ }
+    gatewayClient.socket = null
+    gatewayClient.connected = false
+  }
 
   // ---- room gateway: a phone cannot dial SSH, so it joins over one outbound WebSocket ----
   // Frames are documented in docs/phone-seat.md.
@@ -2345,6 +2429,8 @@ function createLink(ctx, config) {
     roomSnapshot,
     injectLocal,
     startRoomGateway,
+    startGatewayClient,
+    stopGatewayClient,
     handleRoomEnvelope,
     sayRoom,
     readRoom,
@@ -2370,6 +2456,7 @@ function createLink(ctx, config) {
       if (roomEnabled) roomLoop = setInterval(() => { void pullRoom() }, 5_000)
       // The phone cannot dial SSH; it joins the room over one outbound WebSocket.
       if (isHub) startRoomGateway()
+      else startGatewayClient()
     },
     stop() {
       stopped = true
@@ -2383,6 +2470,7 @@ function createLink(ctx, config) {
       gateway.clients.clear()
       try { gateway.server?.close() } catch { /* already closed */ }
       gateway.server = null
+      stopGatewayClient()
     },
   }
 }

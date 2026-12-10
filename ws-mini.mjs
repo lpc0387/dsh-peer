@@ -3,7 +3,8 @@
 // The plugin has to run inside a proot rootfs on a phone, where an `npm install` is not
 // available, so it carries its own framing instead of depending on `ws`.
 
-import { createHash } from 'node:crypto'
+import net from 'node:net'
+import { createHash, randomBytes } from 'node:crypto'
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
@@ -109,8 +110,7 @@ export function createParser({ expectMasked = true } = {}) {
   }
 }
 
-/** Server side of one connection: handshake over an http server's upgrade event. */
-export function upgradeToWebSocket(req, socket) {
+/** Server side of one connection: handshake over an http server's upgrade event. */export function upgradeToWebSocket(req, socket) {
   const key = req.headers['sec-websocket-key']
   if (!key) {
     socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
@@ -155,3 +155,47 @@ export function upgradeToWebSocket(req, socket) {
     on(event, fn) { listeners[event]?.push(fn) },
   }
 }
+
+/** Client side: open one WebSocket, speak text frames, survive a FIN. */
+export function wsConnect({ host = '127.0.0.1', port, path = '/', timeoutMs = 8000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, host, () => {
+      const key = randomBytes(16).toString('base64')
+      socket.write([
+        `GET ${path} HTTP/1.1`, `Host: ${host}:${port}`, 'Upgrade: websocket',
+        'Connection: Upgrade', `Sec-WebSocket-Key: ${key}`, 'Sec-WebSocket-Version: 13', '\r\n',
+      ].join('\r\n'))
+    })
+    let header = ''
+    let open = false
+    const listeners = { message: [], close: [] }
+    const fire = (event, value) => { for (const fn of listeners[event] ?? []) fn(value) }
+    const parse = createParser({ expectMasked: false })
+    socket.setTimeout(timeoutMs, () => { if (!open) socket.destroy(new Error('ws connect timeout')) })
+    socket.on('data', (chunk) => {
+      if (!open) {
+        header += chunk.toString('latin1')
+        const end = header.indexOf('\r\n\r\n')
+        if (end === -1) return
+        if (!header.startsWith('HTTP/1.1 101')) { socket.destroy(new Error(`ws handshake refused: ${header.split('\r\n')[0]}`)); return }
+        open = true
+        socket.setTimeout(0)
+        resolve({
+          send: (text) => socket.write(encodeMasked(String(text))),
+          close: () => socket.destroy(),
+          on: (event, fn) => { (listeners[event] ??= []).push(fn) },
+        })
+        const rest = Buffer.from(header.slice(end + 4), 'latin1')
+        if (rest.length) for (const text of parse(rest).messages) fire('message', text)
+        return
+      }
+      try {
+        for (const text of parse(chunk).messages) fire('message', text)
+      } catch { /* torn frame */ }
+    })
+    socket.on('end', () => { if (open) fire('close') })
+    socket.on('close', () => { if (open) fire('close') })
+    socket.on('error', (error) => { if (!open) reject(error); else fire('close') })
+  })
+}
+
