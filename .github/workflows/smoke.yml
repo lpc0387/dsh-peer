@@ -45,6 +45,12 @@ jobs:
       - name: phone joins the room over a WebSocket gateway
         run: node smoke-gateway.mjs .
 
+      - name: the gateway credits the seat, and answers once
+        run: node smoke-gateway-attribution.mjs .
+
+      - name: one broadcast, one turn
+        run: node smoke-dedupe.mjs .
+
       - name: a phone seat joins the hub over the gateway
         run: node smoke-gateway-client.mjs .
 

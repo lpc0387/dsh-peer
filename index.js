@@ -749,6 +749,12 @@ function createLink(ctx, config) {
 
   /** The Host's configured default route, when the service exposes one. */
   function defaultRoute() {
+    // An explicitly configured route wins: a device whose host default names a provider
+    // this machine has no key for would otherwise fail every turn with MISSING_CREDENTIAL.
+    const pinned = config.channel?.provider && config.channel?.model
+      ? { provider: String(config.channel.provider), model: String(config.channel.model) }
+      : null
+    if (pinned) return pinned
     try {
       const service = ctx.get('agentDefaultModel') ?? ctx.get('agentDefaultModel')
       if (!service) return undefined
@@ -1019,6 +1025,9 @@ function createLink(ctx, config) {
     else await agent.followup(message)
     return { sessionId: channelSessionId, delivered: true }
   }
+
+  /** Rows whose turn is already being started by another delivery path. */
+  const inflightRoomSeqs = new Set()
 
   let draining = false
 
@@ -1375,6 +1384,7 @@ function createLink(ctx, config) {
       if (!seq || !hasRecipients(row)) continue
       if (!known.has(seq)) cacheLines.push(row)
       if (seq <= cursor) continue
+      if (inflightRoomSeqs.has(seq)) continue
       maxSeq = Math.max(maxSeq, seq)
       if (gap) continue
       if (!addressedTo(row, seatId)) continue
@@ -1400,12 +1410,15 @@ function createLink(ctx, config) {
         ? { kind: 'human', human: row.from.human ?? humanId, via: 'room', seq, seat: row.from.seat }
         : { kind: 'peer', device: row.from?.seat ?? 'peer', via: 'room', seq }
       try {
+        inflightRoomSeqs.add(seq)
         await injectLocal({ text, sessionId: null, from: row.from?.seat ?? humanId, source })
         // Remember who asked, so the answer can be written back to the room with ref.
         lastInjected = { seq, fromSeat: row.from?.seat ?? seatId }
         delivered += 1
       } catch {
         break
+      } finally {
+        inflightRoomSeqs.delete(seq)
       }
     }
     // Durable local mirror: the session only records what woke it (each wake is a
@@ -1636,8 +1649,14 @@ function createLink(ctx, config) {
           return
         }
         if (message.kind === 'post') {
+          // The seat that speaks over the socket keeps the identity it declared: a device
+          // replying is a device, not the person. Trusting `from.seat` would let any seat
+          // post as another, so the connection's seat always wins.
+          const sender = message.from?.kind === 'device'
+            ? { kind: 'device', seat }
+            : { kind: 'human', human: humanId, seat }
           void postHuman({
-            from: { kind: 'human', human: humanId, seat },
+            from: sender,
             to: Array.isArray(message.to) && message.to.length ? message.to : [seatId],
             kind_of_message: message.kind_of_message ?? 'chat',
             text: String(message.text ?? ''),
