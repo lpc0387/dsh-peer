@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.6.2
+
+- 修复：`package.json` 被 Windows 编辑器写进了 UTF-8 BOM，dsh 的加载器会把整个插件当成"无法解析的包"
+  直接跳过（日志里是 `skipping profile bundle "dsh-peer-link": SyntaxError`）。现在文件无 BOM，
+  发布前也会检查。
+
 ## 0.6.1
 
 - 修复：扫码加入的设备在自己那份配置里没有席位行时，座位名会退回主机名，导致 hub 认不出这个

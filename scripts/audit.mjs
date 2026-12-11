@@ -54,6 +54,9 @@ for (const file of walk(root)) {
   let text
   try { text = fs.readFileSync(file, 'utf8') } catch { continue }
   const rel = path.relative(root, file).split(path.sep).join('/')
+  // A BOM is not a credential, but it breaks the package: dsh reads package.json with JSON.parse
+  // and skips the whole plugin when the first byte is not `{`.
+  if (text.charCodeAt(0) === 0xFEFF) findings.push(`${rel}:1  UTF-8 BOM (breaks the loader)`)
   const lines = text.split('\n')
   lines.forEach((line, index) => {
     for (const rule of RULES) {
