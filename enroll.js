@@ -114,6 +114,19 @@ export function createEnrollment({ mailboxDir, isHub, gatewayPort, publicUrl, lo
       return { seat: invite.seat, token: invite.token, url: gatewayUrl(), name: invite.name, kind: invite.kind }
     },
 
+    /** Drop a seat: the room roster, its issued token and any invite that named it. */
+    async remove({ seat }) {
+      const wanted = String(seat ?? '')
+      if (!wanted) throw new Error('seat is required')
+      const tokens = await readJson(seatTokensFile, {})
+      delete tokens[wanted]
+      await writeJson(seatTokensFile, tokens)
+      const invites = await readJson(invitesFile, [])
+      const kept = invites.filter((entry) => entry.seat !== wanted)
+      await writeJson(invitesFile, kept)
+      return true
+    },
+
     async revoke({ code }) {
       const wanted = formatCode(code)
       const invites = await readJson(invitesFile, [])

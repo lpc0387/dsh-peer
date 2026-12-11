@@ -23,7 +23,7 @@ function maskHost(host) {
 
 /** Where the link goes, in words: a gateway seat has no dialled address of its own. */
 function linkLabel(peer) {
-  if (peer.via === 'gateway') {
+  if (peer.via === 'gateway' || peer.host === 'via hub') {
     const rtt = Number.isFinite(peer.rttMs) ? ` · ${peer.rttMs}ms` : ''
     return `经网关${rtt}`
   }

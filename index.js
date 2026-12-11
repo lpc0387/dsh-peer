@@ -1222,6 +1222,22 @@ function createLink(ctx, config) {
   // ---- room gateway client state: declared before postToHub reads it ----
   const gatewayClient = { socket: null, connected: false, retry: null, url: '' }
 
+  /**
+   * A device that was enrolled (by QR or by pasting the join line) keeps its seat here.
+   * The file wins over the profile config, so joining never means editing YAML by hand.
+   */
+  function readEnrollment() {
+    try {
+      const raw = readFileSync(path.join(mailboxDir, 'seat.json'), 'utf8')
+      const value = JSON.parse(raw)
+      if (!value || typeof value !== 'object') return null
+      if (!value.url || !value.seat || !value.token) return null
+      return value
+    } catch {
+      return null
+    }
+  }
+
   async function postToHub(envelope) {
     // A seat that joined over the WebSocket gateway posts there; SSH is for a spoke that
     // has no socket open.
@@ -1546,12 +1562,13 @@ function createLink(ctx, config) {
   // ---- room gateway client: a phone joins the hub over one outbound WebSocket ----
   function startGatewayClient() {
     if (isHub) return null
-    const url = String(config.room?.gatewayUrl ?? '')
+    const enrolled = readEnrollment()
+    const url = String(enrolled?.url ?? config.room?.gatewayUrl ?? '')
     if (!url) return null
     let parsed
     try { parsed = new URL(url) } catch { return null }
     gatewayClient.url = url
-    const token = String(config.room?.gatewayToken ?? '')
+    const token = String(enrolled?.token ?? config.room?.gatewayToken ?? '')
     const schedule = (delay = 5000) => {
       if (gatewayClient.retry) return
       gatewayClient.retry = setTimeout(() => { gatewayClient.retry = null; connect() }, delay)
@@ -2635,6 +2652,16 @@ export function apply(ctx, rawConfig) {
         case 'seat-claim': {
           try {
             sendJson(res, 200, { ok: true, ...(await enrollment.claim({ code: payload.code })) })
+          } catch (error) {
+            sendJson(res, 409, { ok: false, error: String(error?.message ?? error) })
+          }
+          return
+        }
+        case 'seat-remove': {
+          try {
+            await enrollment.remove({ seat: payload.seat })
+            hubRoom?.removeSeat?.(String(payload.seat))
+            sendJson(res, 200, { ok: true })
           } catch (error) {
             sendJson(res, 409, { ok: false, error: String(error?.message ?? error) })
           }

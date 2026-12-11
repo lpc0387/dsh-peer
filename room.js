@@ -116,6 +116,15 @@ export function createRoom(dir, options = {}) {
     return next
   }
 
+  /** Drop one seat from the roster; the room rows it wrote stay, they are history. */
+  function removeSeat(seatId) {
+    const rows = allSeats()
+    const kept = rows.filter((row) => row.seat !== seatId)
+    if (kept.length === rows.length) return false
+    writeFileSync(seatsPath, `${JSON.stringify(kept, null, 2)}\n`, 'utf8')
+    return true
+  }
+
   function grants() {
     return tail(grantsPath, 400)
   }
@@ -196,6 +205,7 @@ export function createRoom(dir, options = {}) {
     seats: allSeats,
     seat: () => allSeats().find((row) => row.seat === sender) ?? null,
     upsertSeat,
+    removeSeat,
     grants,
     grantState,
     appendGrant,
