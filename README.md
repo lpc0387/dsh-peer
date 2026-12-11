@@ -201,8 +201,11 @@ node dsh-peer/install.mjs --home ~/.dsh --profile web
 - 收发放进与 SSH 席位**同一条注入路径**：唤醒策略、去重、离线摘要全部一致；
 - hub 侧配置一席位一 token：`room.seatTokens: { seat-phone: "…" }`。
 
-配套的手机端 dsh（APK 内跑 node + dsh，原生手通过设备协议连本机）见
-`dsh-phone-hands` 插件与 `nanoMuse` 的 `DshHandsClient`。
+配套的手机端见 **[dsh-phone](https://github.com/lpc0387/dsh-phone)**（APK 内跑 node + dsh，
+用无障碍「手」看屏与操作）。它建立在 [nanoMuse](https://github.com/nano-muse/nanoMuse) 的沙箱
+与无障碍桥上，GPL-3.0；改动与署名在
+[feature/dsh-inside](https://github.com/lpc0387/nanoMuse/tree/feature/dsh-inside)。
+本插件的 `phone_screen` / `phone_act` 两个工具就是对接那只手的。
 
 ## 🧰 工具一览
 
