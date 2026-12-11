@@ -736,6 +736,9 @@ function createLink(ctx, config) {
   // A device that joined by invitation keeps its seat in `seat.json`; the profile row is the
   // fallback, so a phone that scanned a QR identifies as the seat the hub made a token for.
   const enrolled = readEnrollment()
+  // The invitation also carries the name the hub will show in its roster. A phone with no room
+  // row of its own would otherwise introduce itself by its hostname ("localhost").
+  if (enrolled?.name && !config.room?.name && !config.self?.name) self.name = String(enrolled.name)
   const seatId = String(enrolled?.seat ?? config.room?.seat ?? config.seat ?? self.name)
   const humanId = String(config.room?.human ?? 'human')
   const hubPeerId = String(config.room?.hubPeer ?? '')
