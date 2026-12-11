@@ -2903,9 +2903,62 @@ export function apply(ctx, rawConfig) {
     },
   })
 
+  // ---- phone hands: the tools that make this device able to see and touch its screen ----
+  // The hand itself is the phone app's device protocol (DshHandsClient); these tools are the
+  // dsh side of that pair. They are mounted here because this link is the one the phone's
+  // profile reliably loads.
+  const handsBase = String(config.handsUrl ?? '').replace(/\/+$/, '')
+  async function handsCall(path, init) {
+    const response = await fetch(`${handsBase}${path}`, { ...init, signal: AbortSignal.timeout(45_000) })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok || payload.ok === false) {
+      throw new Error(payload.error ?? `hands ${path} failed (${response.status})`)
+    }
+    return payload
+  }
+
+  if (handsBase) {
+    toolDefinitions.push({
+      name: 'phone_screen',
+      description: 'Look at the phone screen through its accessibility hand: current app, size, '
+        + 'and the interactive nodes. Returns the saved screenshot path.',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      async execute() {
+        const screen = await handsCall('/debug/screen')
+        return `app=${screen.app_name || screen.app || '?'} ${screen.width}x${screen.height} `
+          + `nodes=${screen.nodes} bytes=${screen.bytes} shot=${screen.screenshot ?? '(not saved)'}`
+      },
+    })
+
+    toolDefinitions.push({
+      name: 'phone_act',
+      description: 'Act on the phone through its accessibility hand. action=back|home|recents|tap|swipe|text; '
+        + 'tap and swipe need x/y (and toX/toY for a swipe); text needs text.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['back', 'home', 'recents', 'tap', 'swipe', 'text'] },
+          x: { type: 'number' },
+          y: { type: 'number' },
+          toX: { type: 'number' },
+          toY: { type: 'number' },
+          text: { type: 'string' },
+        },
+      },
+      async execute(args) {
+        const result = await handsCall('/debug/act', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(args ?? {}),
+        })
+        return `${result.note || 'done'} shot=${result.screenshot ?? '(not saved)'}`
+      },
+    })
+  }
+
   try {
-    // Attach the contract last, once every definition exists, whichever order the
-    // pushes above ran in.
     for (const definition of toolDefinitions) {
       if (definition.output === undefined) definition.output = TEXT_OUTPUT
     }
