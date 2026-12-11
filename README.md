@@ -174,6 +174,25 @@ node dsh-peer/install.mjs --home ~/.dsh --profile web
 
 完整数据模型、审批协议、UI 断点与实测记录见 **[docs/design.md](docs/design.md)**。
 
+### 📱 手机席位（不需要 SSH）
+
+手机不拨 SSH。它加入房间的方式是**一条出站 WebSocket**，协议见
+**[docs/phone-seat.md](docs/phone-seat.md)**：
+
+```
+手机 dsh ──wss://hub/peer-gw/ ──▶ 反向代理 ──▶ hub 的网关（token 换席位）
+   ▲                                              │
+   └──────── row / posted ────────────────────────┘   与 SSH 席位同一份 room.jsonl
+```
+
+- 手机侧只需 `room.gatewayUrl` 与 `room.gatewayToken`，不装 SSH、不开入站端口；
+- 网关复用 hub 已有的 443（nginx 一个 `location` + `Upgrade` 头），不额外占端口；
+- 收发放进与 SSH 席位**同一条注入路径**：唤醒策略、去重、离线摘要全部一致；
+- hub 侧配置一席位一 token：`room.seatTokens: { seat-phone: "…" }`。
+
+配套的手机端 dsh（APK 内跑 node + dsh，原生手通过设备协议连本机）见
+`dsh-phone-hands` 插件与 `nanoMuse` 的 `DshHandsClient`。
+
 ## 🧰 工具一览
 
 | 工具 | 一句话 | 典型调用 |
