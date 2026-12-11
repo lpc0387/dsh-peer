@@ -733,8 +733,11 @@ function createLink(ctx, config) {
    * Declared before anything that reads it, and after `mailboxDir`.
    */
   const roomEnabled = config.room?.enabled !== false
-  const seatId = String(config.room?.seat ?? config.seat ?? self.name)
-  const humanId = String(config.room?.human ?? 'lpc')
+  // A device that joined by invitation keeps its seat in `seat.json`; the profile row is the
+  // fallback, so a phone that scanned a QR identifies as the seat the hub made a token for.
+  const enrolled = readEnrollment()
+  const seatId = String(enrolled?.seat ?? config.room?.seat ?? config.seat ?? self.name)
+  const humanId = String(config.room?.human ?? 'human')
   const hubPeerId = String(config.room?.hubPeer ?? '')
   const isHub = String(config.role ?? 'local') === 'hub'
   // Adding a device is one invitation, whatever the device is: a phone, a laptop, a server.

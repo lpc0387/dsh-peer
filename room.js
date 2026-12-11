@@ -36,7 +36,7 @@ function tail(file, limit) {
 export function createRoom(dir, options = {}) {
   mkdirSync(dir, { recursive: true })
   const sender = options.seat ?? 'unknown'
-  const human = options.human ?? 'lpc'
+  const human = options.human ?? 'human'
   let cachedSeq = null
 
   const roomPath = path.join(dir, ROOM)
