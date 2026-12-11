@@ -36,7 +36,11 @@
     "icon.svg",
     "README.md",
     "LICENSE",
-    "docs"
+    "docs",
+    "enroll.js",
+    "qr.js",
+    "vendor/qrcode.mjs",
+    "vendor/qrcode.LICENSE"
   ],
   "dsh": {
     "bundle": {

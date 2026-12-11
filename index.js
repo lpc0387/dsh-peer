@@ -23,6 +23,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import https from 'node:https'
 import { createRoom } from './room.js'
+import { createEnrollment } from './enroll.js'
+import { qrSvg } from './qr.js'
 import { upgradeToWebSocket, wsConnect } from './ws-mini.mjs'
 import { fileURLToPath } from 'node:url'
 
@@ -731,6 +733,14 @@ function createLink(ctx, config) {
   const humanId = String(config.room?.human ?? 'lpc')
   const hubPeerId = String(config.room?.hubPeer ?? '')
   const isHub = String(config.role ?? 'local') === 'hub'
+  // Adding a device is one invitation, whatever the device is: a phone, a laptop, a server.
+  const enrollment = createEnrollment({
+    mailboxDir,
+    isHub,
+    gatewayPort: config.room?.gatewayPort ?? 0,
+    publicUrl: config.room?.gatewayPublicUrl ?? '',
+    logger: ctx.logger,
+  })
   const roomDir = path.join(mailboxDir, 'room')
   const hubRoom = isHub ? createRoom(roomDir, { seat: seatId, human: humanId }) : null
   if (hubRoom) {
@@ -1646,13 +1656,19 @@ function createLink(ctx, config) {
           try { hubRoom.upsertSeat({ seat, online: false, lastSeen: new Date().toISOString() }) } catch { /* home gone */ }
         }
       })
-      connection.on('message', (raw) => {
+      connection.on('message', async (raw) => {
         let message
         try { message = JSON.parse(raw) } catch { return }
         if (!message || typeof message !== 'object') return
         if (message.kind === 'hello') {
           const expected = seatTokens[message.seat] ?? sharedToken
-          if (!tokenMatches(expected, message.token)) {
+          let accepted = tokenMatches(expected, message.token)
+          if (!accepted) {
+            // A device that just scanned an invite presents a token the config has never seen.
+            const issued = await enrollment.tokenFor(String(message.seat), String(message.token))
+            accepted = issued.ok
+          }
+          if (!accepted) {
             send({ kind: 'refused', reason: 'bad-token' })
             connection.close()
             return
@@ -2482,6 +2498,7 @@ function createLink(ctx, config) {
     roomSnapshot,
     injectLocal,
     startRoomGateway,
+    enrollment,
     startGatewayClient,
     stopGatewayClient,
     handleRoomEnvelope,
@@ -2596,7 +2613,32 @@ export function apply(ctx, rawConfig) {
       }
       try {
         switch (payload?.action) {
-          case 'probe':
+          case 'seat-invite': {
+          try {
+            const invite = await enrollment.create({ kind: payload.kind ?? 'phone', name: payload.name, ttlMs: payload.ttlMs })
+            sendJson(res, 200, { ok: true, invite: { ...invite, qr: qrSvg(invite.payload, { cellSize: 4, margin: 2 }) } })
+          } catch (error) {
+            sendJson(res, 409, { ok: false, error: String(error?.message ?? error) })
+          }
+          return
+        }
+        case 'seat-invites': {
+          sendJson(res, 200, { ok: true, invites: await enrollment.list() })
+          return
+        }
+        case 'seat-claim': {
+          try {
+            sendJson(res, 200, { ok: true, ...(await enrollment.claim({ code: payload.code })) })
+          } catch (error) {
+            sendJson(res, 409, { ok: false, error: String(error?.message ?? error) })
+          }
+          return
+        }
+        case 'seat-revoke': {
+          sendJson(res, 200, { ok: true, revoked: await enrollment.revoke({ code: payload.code }) })
+          return
+        }
+        case 'probe':
             await link.probeAll()
             break
           case 'probe-peer':

@@ -249,6 +249,20 @@ const COLOR = {
     function RoomBody(props) {
       const { state, busy, act, error } = props
       const room = state?.room
+      const seatTabStyle = (active) => ({
+        height: 24, padding: '0 9px', fontSize: 11, borderRadius: 7, fontWeight: 600, cursor: 'pointer',
+        border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.25))',
+        background: active ? 'rgba(52,211,153,0.16)' : 'transparent',
+        color: active ? '#34d399' : 'inherit',
+      })
+      /** The server renders the QR; the panel only has to show the bytes. */
+      const svgDataUrl = (svg) => {
+        if (!svg) return ''
+        const bytes = new TextEncoder().encode(String(svg))
+        let binary = ''
+        for (const byte of bytes) binary += String.fromCharCode(byte)
+        return `data:image/svg+xml;base64,${btoa(binary)}`
+      }
       const peers = deviceList(state)
       const messages = room?.messages ?? []
       const pending = room?.pending ?? []
@@ -509,6 +523,9 @@ const COLOR = {
       const [host, setHost] = useState('')
       const [user, setUser] = useState('root')
       const [log, setLog] = useState(null)
+      const [seatTab, setSeatTab] = useState('phone')
+      const [invite, setInvite] = useState(null)
+      const [copied, setCopied] = useState(false)
       const peers = deviceList(state)
       const routes = state?.routes ?? []
       const recent = state?.tasks?.recent ?? []
@@ -531,20 +548,81 @@ const COLOR = {
         recent.slice(0, 6).map((task) => h('div', { key: task.id, style: { display: 'flex', gap: 6, fontSize: 11, padding: '1px 0' } },
           h('span', { style: { opacity: 0.6 } }, TASK_LABEL[task.status] ?? task.status),
           h('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, task.title))),
-        h('div', { style: { marginTop: 12, fontSize: 11, fontWeight: 700, opacity: 0.75 } }, '接入新设备'),
-        h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
-          h('input', { value: host, onChange: (e) => setHost(e.target.value), placeholder: '设备 IP', spellCheck: false,
-            style: { flex: '1 1 auto', minWidth: 0, height: 26, padding: '0 8px', fontSize: 12, color: 'inherit', background: 'rgba(128,128,128,0.12)', border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))', borderRadius: 7, outline: 'none' } }),
-          h('input', { value: user, onChange: (e) => setUser(e.target.value), placeholder: '用户', spellCheck: false,
-            style: { width: 58, height: 26, padding: '0 6px', fontSize: 12, color: 'inherit', background: 'rgba(128,128,128,0.12)', border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))', borderRadius: 7, outline: 'none' } }),
-          h('button', { type: 'button', disabled: busy || !host.trim(), onClick: async () => { setLog(await act({ action: 'connect', host: host.trim(), user: user.trim() || 'root' })) },
-            style: { height: 26, padding: '0 10px', fontSize: 12, border: 0, borderRadius: 7, fontWeight: 600, color: '#06231c', background: busy || !host.trim() ? '#4b6b62' : '#34d399' } }, '接入'),
+        h('div', { style: { marginTop: 12, fontSize: 11, fontWeight: 700, opacity: 0.75 } }, '添加席位'),
+        h('div', { style: { display: 'flex', gap: 6, marginTop: 6 } },
+          h('button', { type: 'button', onClick: () => setSeatTab('phone'), style: seatTabStyle(seatTab === 'phone') }, '手机 / 平板'),
+          h('button', { type: 'button', onClick: () => setSeatTab('desktop'), style: seatTabStyle(seatTab === 'desktop') }, '这台或那台电脑'),
         ),
-        log && h('div', { style: { marginTop: 6, fontSize: 10.5, lineHeight: 1.6 } },
-          h('div', { style: { color: log.ok ? '#34d399' : '#f87171', fontWeight: 700 } }, log.ok ? `已接入 ${log.name ?? host}` : '接入失败'),
-          log.ok
-            ? (log.steps ?? []).map((step, index) => h('div', { key: index, style: { opacity: step.ok ? 0.85 : 1, color: step.ok ? undefined : '#f87171' } }, `${step.ok ? '✓' : '!'} ${step.step}：${step.detail}`))
-            : h('div', { style: { color: '#f87171' } }, log.error?.message ?? '未知错误')),
+        seatTab === 'phone'
+          ? h('div', { style: { marginTop: 8 } },
+            h('button', {
+              type: 'button',
+              disabled: busy,
+              onClick: async () => {
+                setCopied(false)
+                setInvite(await act({ action: 'seat-invite', kind: 'phone', name: '手机' }))
+              },
+              style: {
+                height: 26, padding: '0 10px', fontSize: 12, border: 0, borderRadius: 7, fontWeight: 600,
+                color: busy ? '#5b6472' : '#06231c', background: busy ? 'rgba(128,128,128,0.25)' : '#34d399',
+              },
+            }, invite?.ok ? '重新生成' : '生成二维码'),
+            invite?.ok && invite.invite
+              ? h('div', { style: { marginTop: 8, display: 'flex', gap: 10, alignItems: 'flex-start' } },
+                h('img', {
+                  alt: '加入席位的二维码',
+                  width: 128,
+                  height: 128,
+                  src: svgDataUrl(invite.invite.qr),
+                  style: { background: '#fff', borderRadius: 8, padding: 4, flex: '0 0 auto' },
+                }),
+                h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+                  h('div', { style: { fontSize: 11, fontWeight: 700 } }, invite.invite.name ?? invite.invite.seat),
+                  h('div', { style: { fontSize: 10, opacity: 0.62, marginTop: 1 } }, `${invite.invite.seat} · 有效期至 ${new Date(invite.invite.expiresAt).toLocaleTimeString()}`),
+                  h('button', {
+                    type: 'button',
+                    onClick: async () => {
+                      try {
+                        await navigator.clipboard.writeText(invite.invite.payload)
+                        setCopied(true)
+                      } catch {
+                        setCopied(false)
+                      }
+                    },
+                    style: { marginTop: 6, height: 24, padding: '0 8px', fontSize: 11, borderRadius: 6, border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.25))', background: 'transparent', color: 'inherit' },
+                  }, copied ? '已复制' : '复制加入文本'),
+                  h('div', { style: { marginTop: 6, fontSize: 9.5, lineHeight: 1.6, opacity: 0.6 } },
+                    '手机打开 DSH →「加入房间」，粘贴这段文本；或用相机扫码后由应用接管。'),
+                  h('div', { style: { marginTop: 4, fontSize: 9, opacity: 0.42, wordBreak: 'break-all' } }, invite.invite.payload),
+                ))
+              : h('div', { style: { marginTop: 6, fontSize: 10.5, opacity: 0.6 } },
+                '生成后 10 分钟内有效，一个码只接一台设备。'),
+            invite && !invite.ok && h('div', { style: { marginTop: 6, color: '#f87171', fontSize: 10.5 } }, invite.error ?? '生成失败'),
+          )
+          : h('div', { style: { marginTop: 8 } },
+            h('div', { style: { display: 'flex', gap: 6 } },
+              h('input', {
+                value: host, onChange: (e) => setHost(e.target.value), placeholder: '设备 IP 或主机名', spellCheck: false,
+                style: { flex: '1 1 auto', minWidth: 0, height: 26, padding: '0 8px', fontSize: 12, color: 'inherit', background: 'rgba(128,128,128,0.12)', border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))', borderRadius: 7, outline: 'none' },
+              }),
+              h('input', {
+                value: user, onChange: (e) => setUser(e.target.value), placeholder: '用户', spellCheck: false,
+                style: { width: 58, height: 26, padding: '0 6px', fontSize: 12, color: 'inherit', background: 'rgba(128,128,128,0.12)', border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))', borderRadius: 7, outline: 'none' },
+              }),
+              h('button', {
+                type: 'button',
+                disabled: busy || !host.trim(),
+                onClick: async () => { setLog(await act({ action: 'connect', host: host.trim(), user: user.trim() || 'root' })) },
+                style: { height: 26, padding: '0 10px', fontSize: 12, border: 0, borderRadius: 7, fontWeight: 600, color: '#06231c', background: busy || !host.trim() ? '#4b6b62' : '#34d399' },
+              }, '接入'),
+            ),
+            h('div', { style: { marginTop: 5, fontSize: 9.5, opacity: 0.55 } }, '这种方式要求本机能 SSH 到对方；手机请用左边的二维码。'),
+            log && h('div', { style: { marginTop: 6, fontSize: 10.5, lineHeight: 1.6 } },
+              h('div', { style: { color: log.ok ? '#34d399' : '#f87171', fontWeight: 700 } }, log.ok ? `已接入 ${log.name ?? host}` : '接入失败'),
+              log.ok
+                ? (log.steps ?? []).map((step, index) => h('div', { key: index, style: { opacity: step.ok ? 0.85 : 1, color: step.ok ? undefined : '#f87171' } }, `${step.ok ? '✓' : '!'} ${step.step}：${step.detail}`))
+                : h('div', { style: { color: '#f87171' } }, log.error?.message ?? '未知错误')),
+          ),
         h('div', { style: { marginTop: 12, fontSize: 9.5, opacity: 0.45 } },
           '身份由通道决定；本方案防误写，不防同机 agent 蓄意伪造'),
       )

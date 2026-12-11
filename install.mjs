@@ -22,7 +22,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PACKAGE_NAME = 'dsh-peer-link'
-const RUNTIME_FILES = ['index.js', 'client.js', 'room.js', 'ws-mini.mjs', 'install.mjs', 'package.json', 'cordis.patch.yml', 'awareness.md', 'icon.svg']
+const RUNTIME_FILES = ['index.js', 'client.js', 'room.js', 'ws-mini.mjs', 'install.mjs', 'package.json', 'cordis.patch.yml', 'awareness.md', 'icon.svg', 'enroll.js', 'qr.js', 'vendor/qrcode.mjs', 'vendor/qrcode.LICENSE']
 
 const args = process.argv.slice(2)
 function option(name, fallback) {
@@ -55,6 +55,8 @@ let copied = 0
 for (const file of RUNTIME_FILES) {
   const from = path.join(sourceDir, file)
   if (!existsSync(from)) { warnings.push(`源文件缺失：${file}`); continue }
+  // Nested entries (vendor/qrcode.mjs) need their directory before the copy.
+  mkdirSync(path.dirname(path.join(vendorDir, file)), { recursive: true })
   copyFileSync(from, path.join(vendorDir, file))
   copied += 1
 }
