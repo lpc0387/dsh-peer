@@ -1,6 +1,6 @@
 ﻿{
   "name": "dsh-peer-link",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": false,
   "description": "Multi-device DSH chat room: a floating breathing orb, one shared room with a global seq, mention routing with ordered delivery, a blocking approval card for device-to-device commands, per-device read-only mirror sessions, a shared task ledger, and SSH delegation.",
   "type": "module",
