@@ -586,6 +586,31 @@ function createLink(ctx, config) {
       self: true,
     }
     const devices = [selfRow, ...peerRows]
+    if (isHub) {
+      const known = new Set(devices.map((device) => device.id))
+      for (const seat of hubRoom.seats()) {
+        if (known.has(seat.seat)) continue
+        const rttMs = gateway.rtt.get(seat.seat) ?? null
+        devices.push({
+          id: seat.seat,
+          name: seat.name ?? seat.seat,
+          host: '经网关',
+          via: 'gateway',
+          rttMs,
+          tags: seat.tags ?? [],
+          enabled: true,
+          status: seat.online ? 'online' : 'offline',
+          latencyMs: rttMs,
+          version: null,
+          lastSeen: seat.lastSeen ?? null,
+          lastError: null,
+          probing: false,
+          heartbeatAgeSec: null,
+          openTasks: 0,
+          tasks: { todo: 0, doing: 0, review: 0, done: 0, blocked: 0 },
+        })
+      }
+    }
 
     return {
       ok: true,
@@ -1574,7 +1599,7 @@ function createLink(ctx, config) {
 
   // ---- room gateway: a phone cannot dial SSH, so it joins over one outbound WebSocket ----
   // Frames are documented in docs/phone-seat.md.
-  const gateway = { server: null, clients: new Set() }
+  const gateway = { server: null, clients: new Set(), rtt: new Map() }
 
   function gatewayBroadcast(row) {
     if (!gateway.clients.size || !row) return
@@ -1640,10 +1665,18 @@ function createLink(ctx, config) {
           gateway.clients.add(connection)
           void stamp('gateway.stamp', `hello seat=${seat}`)
           send({ kind: 'hello-ack', seat, seq: hubRoom.lastSeq(), seats: hubRoom.seats() })
+          // One round trip on join, then a slow pulse: the panel says how far away a seat is.
+          const pingTimer = setInterval(() => { try { send({ kind: 'ping', ts: Date.now() }) } catch { /* gone */ } }, 25_000)
+          send({ kind: 'ping', ts: Date.now() })
+          connection.on('close', () => clearInterval(pingTimer))
           return
         }
         if (!authed) { send({ kind: 'refused', reason: 'hello-required' }); return }
-        if (message.kind === 'ping') { send({ kind: 'pong' }); return }
+        if (message.kind === 'ping') { send({ kind: 'pong', ts: message.ts }); return }
+        if (message.kind === 'pong') {
+          if (seat && Number.isFinite(Number(message.ts))) gateway.rtt.set(seat, Math.max(0, Date.now() - Number(message.ts)))
+          return
+        }
         if (message.kind === 'pull') {
           send({ kind: 'rows', rows: hubRoom.read(Number(message.since ?? 0), 200, null) })
           return

@@ -9,7 +9,30 @@ window.__ModuleLoader__.load({
     const ACTION_URL = 'peer/api/action'
     const READ_KEY = 'dsh-peer.room.readSeq'
 
-    const COLOR = {
+    
+/** An address is not a badge: a screenshot of this panel must not publish one. */
+function maskHost(host) {
+  const value = String(host ?? '')
+  if (!value) return '未填地址'
+  if (value === '127.0.0.1' || value === 'localhost') return value
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) return '***.***.***.**'
+  const parts = value.split('.')
+  if (parts.length > 1) return `${parts[0].slice(0, 2)}***.${parts[parts.length - 1]}`
+  return value.length > 3 ? `${value.slice(0, 2)}***` : '***'
+}
+
+/** Where the link goes, in words: a gateway seat has no dialled address of its own. */
+function linkLabel(peer) {
+  if (peer.via === 'gateway') {
+    const rtt = Number.isFinite(peer.rttMs) ? ` · ${peer.rttMs}ms` : ''
+    return `经网关${rtt}`
+  }
+  if (peer.host === '被动接入（心跳）') return peer.host
+  const latency = peer.latencyMs !== null && peer.latencyMs !== undefined ? ` · ${peer.latencyMs}ms` : ''
+  return `${maskHost(peer.host)}${latency}`
+}
+
+const COLOR = {
       online: '#34d399',
       degraded: '#fbbf24',
       offline: '#f87171',
@@ -499,7 +522,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { fontSize: 10, opacity: 0.6 } }, TASK_LABEL[peer.status] ?? peer.status),
           ),
           h('div', { style: { fontSize: 10.5, opacity: 0.62, marginLeft: 15 } },
-            `${peer.host || '未填地址'}${peer.latencyMs !== null && peer.latencyMs !== undefined ? ` · ${peer.latencyMs}ms` : ''}${peer.openTasks ? ` · 待办 ${peer.openTasks}` : ''}`),
+            `${linkLabel(peer)}${peer.openTasks ? ` · 待办 ${peer.openTasks}` : ''}`),
         )),
         h('div', { style: { marginTop: 10, fontSize: 11, fontWeight: 700, opacity: 0.75 } }, '任务归属规则'),
         routes.slice(0, 6).map((route) => h('div', { key: `${route.ownerName}-${route.why}`, style: { fontSize: 11, padding: '1px 0', opacity: 0.85 } },

@@ -45,6 +45,9 @@ jobs:
       - name: phone joins the room over a WebSocket gateway
         run: node smoke-gateway.mjs .
 
+      - name: a seat is added by invitation
+        run: node smoke-enroll.mjs .
+
       - name: the gateway credits the seat, and answers once
         run: node smoke-gateway-attribution.mjs .
 
