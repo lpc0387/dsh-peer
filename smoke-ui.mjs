@@ -25,7 +25,7 @@ const plugin = entry.factory((name) => {
   if (name === 'react') return React
   throw new Error(`unexpected require(${name})`)
 })
-const { Panel, Badge, orbFrame, clampPos, snapDecision } = plugin.__test
+const { Panel, Badge, DetailsBody, orbFrame, clampPos, snapDecision } = plugin.__test
 
 function walk(node, out = { text: [], tags: [], attrs: [] }) {
   if (node === null || node === undefined || node === false) return out
@@ -37,6 +37,13 @@ function walk(node, out = { text: [], tags: [], attrs: [] }) {
   if (typeof node.type === 'function') { walk(node.type(node.props ?? {}), out); return out }
   for (const child of node.children) walk(child, out)
   return out
+}
+
+let detailsView = null
+try {
+  detailsView = walk(DetailsBody({ state: null, busy: false, act: async () => ({ ok: false }) }))
+} catch (error) {
+  detailsView = { error: String(error) }
 }
 
 const state = {
@@ -142,6 +149,10 @@ checks.push(['dragging cannot leave the viewport', clamped.left === 0 && clamped
 checks.push(['a drag released near the left edge snaps left', snapDecision(12, desktopViewport) === 'left'])
 checks.push(['a drag released near the right edge snaps right', snapDecision(1270, desktopViewport) === 'right'])
 checks.push(['a drag released mid-screen stays free', snapDecision(640, desktopViewport) === null])
+
+checks.push(['the settings view renders', !detailsView?.error])
+checks.push(['the settings view offers adding a seat', (detailsView?.text ?? []).join(' ').includes('添加席位')])
+checks.push(['the settings view offers a phone QR', (detailsView?.text ?? []).join(' ').includes('生成二维码')])
 
 let failed = 0
 for (const [name, ok] of checks) {

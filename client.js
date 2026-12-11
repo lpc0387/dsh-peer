@@ -249,20 +249,6 @@ const COLOR = {
     function RoomBody(props) {
       const { state, busy, act, error } = props
       const room = state?.room
-      const seatTabStyle = (active) => ({
-        height: 24, padding: '0 9px', fontSize: 11, borderRadius: 7, fontWeight: 600, cursor: 'pointer',
-        border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.25))',
-        background: active ? 'rgba(52,211,153,0.16)' : 'transparent',
-        color: active ? '#34d399' : 'inherit',
-      })
-      /** The server renders the QR; the panel only has to show the bytes. */
-      const svgDataUrl = (svg) => {
-        if (!svg) return ''
-        const bytes = new TextEncoder().encode(String(svg))
-        let binary = ''
-        for (const byte of bytes) binary += String.fromCharCode(byte)
-        return `data:image/svg+xml;base64,${btoa(binary)}`
-      }
       const peers = deviceList(state)
       const messages = room?.messages ?? []
       const pending = room?.pending ?? []
@@ -526,6 +512,20 @@ const COLOR = {
       const [seatTab, setSeatTab] = useState('phone')
       const [invite, setInvite] = useState(null)
       const [copied, setCopied] = useState(false)
+      const seatTabStyle = (active) => ({
+        height: 24, padding: '0 9px', fontSize: 11, borderRadius: 7, fontWeight: 600, cursor: 'pointer',
+        border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.25))',
+        background: active ? 'rgba(52,211,153,0.16)' : 'transparent',
+        color: active ? '#34d399' : 'inherit',
+      })
+      /** The server renders the QR; the panel only has to show the bytes. */
+      const svgDataUrl = (svg) => {
+        if (!svg) return ''
+        const bytes = new TextEncoder().encode(String(svg))
+        let binary = ''
+        for (const byte of bytes) binary += String.fromCharCode(byte)
+        return `data:image/svg+xml;base64,${btoa(binary)}`
+      }
       const peers = deviceList(state)
       const routes = state?.routes ?? []
       const recent = state?.tasks?.recent ?? []
@@ -951,7 +951,7 @@ const COLOR = {
 
     return {
       inject: ['slots'],
-      __test: { Orb, Panel, Badge, RoomBody, orbFrame, clampPos, snapDecision },
+      __test: { Orb, Panel, Badge, RoomBody, DetailsBody, orbFrame, clampPos, snapDecision },
       apply(ctx) {
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',

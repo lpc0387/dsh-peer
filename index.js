@@ -589,9 +589,13 @@ function createLink(ctx, config) {
     }
     const devices = [selfRow, ...peerRows]
     if (isHub) {
-      const known = new Set(devices.map((device) => device.id))
+      const knownIds = new Set(devices.map((device) => device.id))
+      // A seat and a configured peer can be the same machine under different ids; the name is
+      // what a person sees, so it decides whether this is a second row.
+      const knownNames = new Set(devices.map((device) => String(device.name ?? '').trim()))
       for (const seat of hubRoom.seats()) {
-        if (known.has(seat.seat)) continue
+        if (knownIds.has(seat.seat)) continue
+        if (knownNames.has(String(seat.name ?? seat.seat).trim())) continue
         const rttMs = gateway.rtt.get(seat.seat) ?? null
         devices.push({
           id: seat.seat,
@@ -1669,6 +1673,8 @@ function createLink(ctx, config) {
             accepted = issued.ok
           }
           if (!accepted) {
+            // A refused join has to leave a trace: a token is not logged, its provenance is.
+            void stamp('auth.stamp', `refused seat=${String(message.seat)} configured=${expected ? 'yes' : 'no'} token=${message.token ? 'sent' : 'missing'}`)
             send({ kind: 'refused', reason: 'bad-token' })
             connection.close()
             return
