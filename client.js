@@ -629,7 +629,7 @@ const COLOR = {
     }
 
     function Panel(props) {
-      const { state, busy, act, error, onProbe, onClose } = props
+      const { state, busy, act, error, onProbe, onClose, onConnect, narrow } = props
       const [view, setView] = useState('room')
       const peers = deviceList(state)
       const room = state?.room
@@ -637,14 +637,22 @@ const COLOR = {
       const onlineCount = peers.filter((peer) => peer.status === 'online' || peer.status === 'degraded').length
       const pending = (room?.pending ?? []).length
 
-      return h('div', {
+      // A phone has no room for a 380px popover floating off the dragged orb: anchored
+      // bottom:140 above a mid-screen orb its header (title, probe, close) ended up above
+      // the viewport and was clipped. On a narrow screen it is a viewport sheet instead:
+      // fixed to the bottom with a backdrop, full header and a scrollable body visible.
+      const placement = narrow
+        ? { position: 'fixed', left: 8, right: 8, bottom: 8, top: 'auto', width: 'auto', height: 'min(560px, calc(100vh - 16px))', zIndex: 2 }
+        : { position: 'absolute', right: 0, bottom: 140, width: 380, height: 'min(560px, calc(100vh - 200px))' }
+      const sheet = h('div', {
         style: {
-          position: 'absolute', right: 0, bottom: 140, width: 380,
-          height: 'min(560px, calc(100vh - 200px))',
+          ...placement,
           display: 'flex', flexDirection: 'column',
           background: 'var(--dsw-surface-raised, #1c1f24)', color: 'var(--dsw-text-primary, #e6e8eb)',
           border: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.22))',
-          borderRadius: 14, overflow: 'hidden', boxShadow: '0 18px 48px rgba(0,0,0,0.42)', pointerEvents: 'auto',
+          borderRadius: narrow ? 16 : 14, overflow: 'hidden',
+          boxShadow: narrow ? '0 12px 40px rgba(0,0,0,0.5)' : '0 18px 48px rgba(0,0,0,0.42)',
+          pointerEvents: 'auto',
         },
       },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px', borderBottom: '1px solid var(--dsw-border-subtle, rgba(128,128,128,0.16))' } },
@@ -667,6 +675,15 @@ const COLOR = {
         view === 'room'
           ? h(RoomBody, { state, busy, act, error })
           : h(DetailsBody, { state, busy, act }),
+      )
+
+      if (!narrow) return sheet
+      return h(React.Fragment, null,
+        h('div', {
+          onClick: onClose,
+          style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 1, pointerEvents: 'auto' },
+        }),
+        sheet,
       )
     }
 
@@ -879,7 +896,7 @@ const COLOR = {
 
       return h('div', { style: frame.style },
         h('style', null, STYLE),
-        !docked && open && h(Panel, { state, busy, act, error, onProbe: () => void act({ action: 'probe' }), onClose: () => setOpen(false), onConnect }),
+        !docked && open && h(Panel, { state, busy, act, error, narrow: viewportNow.width < 640, onProbe: () => void act({ action: 'probe' }), onClose: () => setOpen(false), onConnect }),
         h('button', {
           type: 'button',
           onClick: () => {

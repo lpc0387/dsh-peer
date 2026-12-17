@@ -14,6 +14,7 @@ const entry = loaded[0]
 
 const React = {
   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false) }),
+  Fragment: 'Fragment',
   useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
   useCallback: (fn) => fn,
   useEffect: () => {},
@@ -153,6 +154,23 @@ checks.push(['a drag released mid-screen stays free', snapDecision(640, desktopV
 checks.push(['the settings view renders', !detailsView?.error])
 checks.push(['the settings view offers adding a seat', (detailsView?.text ?? []).join(' ').includes('添加席位')])
 checks.push(['the settings view offers a phone QR', (detailsView?.text ?? []).join(' ').includes('生成二维码')])
+
+// A phone panel used to float above the dragged orb (bottom:140) and its header went
+// off-screen. On a narrow viewport it is a viewport sheet with a backdrop and a visible header.
+const narrowTree = walk(Panel({ state, busy: false, act: async () => ({}), error: null, onProbe: () => {}, onClose: () => {}, narrow: true }))
+const narrowStyles = narrowTree.attrs.map((attrs) => attrs.style).filter((style) => style && typeof style === 'object')
+const narrowText = narrowTree.text.join(' | ')
+checks.push(['narrow panel is a fixed sheet inside the viewport',
+  narrowStyles.some((style) => style.position === 'fixed' && style.left === 8 && style.right === 8 && style.bottom === 8 && style.zIndex === 2)])
+checks.push(['narrow panel has a dismissible backdrop',
+  narrowStyles.some((style) => style.position === 'fixed' && style.inset === 0 && style.zIndex === 1)
+    && narrowTree.attrs.some((attrs) => typeof attrs.onClick === 'function')])
+checks.push(['narrow panel keeps its title and close button visible',
+  narrowText.includes('多设备 DSH 联系') && narrowText.includes('×') && narrowText.includes('探测')])
+const wideTree = walk(Panel({ state, busy: false, act: async () => ({}), error: null, onProbe: () => {}, onClose: () => {} }))
+const wideStyles = wideTree.attrs.map((attrs) => attrs.style).filter((style) => style && typeof style === 'object')
+checks.push(['desktop panel stays a 380px popover above the orb',
+  wideStyles.some((style) => style.position === 'absolute' && style.width === 380 && style.bottom === 140) && wideTree.tags.includes('Fragment') === false])
 
 let failed = 0
 for (const [name, ok] of checks) {
